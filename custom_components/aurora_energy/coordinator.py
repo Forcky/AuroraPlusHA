@@ -186,6 +186,9 @@ def _summarise_powerhour_event(
 
     accepted = event.get("TimeslotAccepted")
     if accepted:
+        # One slot per event: once a slot is booked, none of the others can be.
+        for slot in summary["slots"]:
+            slot["bookable"] = False
         start_dt = _parse_hobart_naive(accepted.get("StartDateTime"), tz)
         end_dt   = _parse_hobart_naive(accepted.get("EndDateTime"), tz)
         summary["start"] = start_dt
@@ -786,7 +789,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data[SENSOR_PH_END]                = best["end"]
             data[SENSOR_PH_SELECTION_DEADLINE] = best["offer_expiry"]
             data[SENSOR_PH_FIRST_SLOT_START]   = best["first_bookable"]
-            data[SENSOR_PH_SLOTS]            = best.get("slots", [])
+            data[SENSOR_PH_SLOTS]              = best.get("slots", [])
         else:
             data[SENSOR_PH_STATUS]             = "no_event"
             data[SENSOR_PH_EVENT_NAME]         = None
@@ -794,7 +797,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data[SENSOR_PH_END]                = None
             data[SENSOR_PH_SELECTION_DEADLINE] = None
             data[SENSOR_PH_FIRST_SLOT_START]   = None
-            data[SENSOR_PH_SLOTS]            = []
+            data[SENSOR_PH_SLOTS]              = []
 
         return data
 
