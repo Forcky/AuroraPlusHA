@@ -41,6 +41,7 @@ from .const import (
     SENSOR_PH_END,
     SENSOR_PH_EVENT_NAME,
     SENSOR_PH_FIRST_SLOT_START,
+    SENSOR_PH_SLOTS,
     SENSOR_PH_SELECTION_DEADLINE,
     SENSOR_PH_START,
     SENSOR_PH_STATUS,
@@ -543,6 +544,13 @@ class AuroraSensor(CoordinatorEntity[AuroraCoordinator], SensorEntity):
         if isinstance(val, bool):
             return "active" if val else "inactive"
         return val
+
+    @property
+    def extra_state_attributes(self) -> Optional[dict[str, Any]]:
+        """Power Hour Status carries the offered timeslots as a ``slots`` attribute."""
+        if self.entity_description.key != SENSOR_PH_STATUS or self.coordinator.data is None:
+            return None
+        return {"slots": self.coordinator.data.get(SENSOR_PH_SLOTS, [])}
 
     @property
     def last_reset(self) -> Optional[datetime.datetime]:
