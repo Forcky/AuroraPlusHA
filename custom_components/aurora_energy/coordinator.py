@@ -49,6 +49,7 @@ from .const import (
     SENSOR_PH_END,
     SENSOR_PH_EVENT_NAME,
     SENSOR_PH_FIRST_SLOT_START,
+    SENSOR_PH_SLOTS,
     SENSOR_PH_SELECTION_DEADLINE,
     SENSOR_PH_START,
     SENSOR_PH_STATUS,
@@ -156,6 +157,7 @@ def _summarise_powerhour_event(
     slot_starts: list[datetime.datetime] = []
     slot_ends: list[datetime.datetime] = []
     first_bookable: Optional[datetime.datetime] = None
+    slots: list[dict[str, Any]] = []
     for offered in event.get("TimeslotAll") or []:
         s_start = _parse_hobart_naive(offered.get("StartDateTime"), tz)
         if s_start is None:
@@ -168,11 +170,18 @@ def _summarise_powerhour_event(
         bookable = s_expiry > now_utc if s_expiry else s_start > now_utc
         if bookable and (first_bookable is None or s_start < first_bookable):
             first_bookable = s_start
+        slots.append({
+            "start": s_start.isoformat(),
+            "end": s_end.isoformat() if s_end else None,
+            "expiry": s_expiry.isoformat() if s_expiry else None,
+            "bookable": bool(bookable),
+        })
 
     summary: dict[str, Any] = {
         "name": event.get("EventName"),
         "offer_expiry": offer_expiry,
         "first_bookable": first_bookable,
+        "slots": sorted(slots, key=lambda x: x["start"]),
     }
 
     accepted = event.get("TimeslotAccepted")
@@ -777,6 +786,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data[SENSOR_PH_END]                = best["end"]
             data[SENSOR_PH_SELECTION_DEADLINE] = best["offer_expiry"]
             data[SENSOR_PH_FIRST_SLOT_START]   = best["first_bookable"]
+            data[SENSOR_PH_SLOTS]            = best.get("slots", [])
         else:
             data[SENSOR_PH_STATUS]             = "no_event"
             data[SENSOR_PH_EVENT_NAME]         = None
@@ -784,6 +794,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data[SENSOR_PH_END]                = None
             data[SENSOR_PH_SELECTION_DEADLINE] = None
             data[SENSOR_PH_FIRST_SLOT_START]   = None
+            data[SENSOR_PH_SLOTS]            = []
 
         return data
 
