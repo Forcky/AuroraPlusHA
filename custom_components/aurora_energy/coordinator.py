@@ -175,6 +175,7 @@ def _summarise_powerhour_event(
             "end": s_end.isoformat() if s_end else None,
             "expiry": s_expiry.isoformat() if s_expiry else None,
             "bookable": bool(bookable),
+            "booked": False,
         })
 
     summary: dict[str, Any] = {
@@ -186,11 +187,18 @@ def _summarise_powerhour_event(
 
     accepted = event.get("TimeslotAccepted")
     if accepted:
-        # One slot per event: once a slot is booked, none of the others can be.
-        for slot in summary["slots"]:
-            slot["bookable"] = False
         start_dt = _parse_hobart_naive(accepted.get("StartDateTime"), tz)
         end_dt   = _parse_hobart_naive(accepted.get("EndDateTime"), tz)
+        # The booked slot is marked `booked`. Aurora+ lets you change your
+        # slot until 5 minutes before the new one starts, so the other slots
+        # stay bookable on their own ExpiryDateTime while the booked slot has
+        # not started. Once it starts, the booking can no longer be changed.
+        booked_iso = start_dt.isoformat() if start_dt else None
+        started = start_dt is not None and start_dt <= now_utc
+        for slot in summary["slots"]:
+            slot["booked"] = slot["start"] == booked_iso
+            if slot["booked"] or started:
+                slot["bookable"] = False
         summary["start"] = start_dt
         summary["end"]   = end_dt
         if start_dt and end_dt and start_dt <= now_utc <= end_dt:
