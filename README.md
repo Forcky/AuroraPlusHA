@@ -188,6 +188,38 @@ On every HA startup it checks the last 7 days and injects any that are missing f
 
 **Daylight saving (Oct–Apr):** Aurora delivers meter data in fixed AEST days, so during AEDT the 00:00–01:00 hour of each local day arrives a day before the rest. From 1.0.13 the previous day is only recorded once all of its hours are in, so between midnight and the morning delivery the Energy Dashboard shows yesterday's first hour only. This fills in on its own. Versions 1.0.12 and earlier recorded the day at that point and never revisited it ([#17](https://github.com/Forcky/AuroraPlusHA/issues/17)).
 
+### Statistics updated event
+
+When a day's statistics are recorded, the integration fires an `aurora_energy_statistics_updated` event (from 1.3.0). The time varies with Aurora's delivery, usually some time between midnight and mid-morning, so trigger on the event rather than guessing a time or watching sensors change. The event carries:
+
+| Field | Example | Meaning |
+|-------|---------|---------|
+| `date` | `2026-12-03` | The Hobart-local day whose statistics were just recorded |
+| `config_entry_id` | `01JD…` | The integration entry that recorded it, if you have more than one Aurora+ account |
+
+It fires once for each day, when that day is first recorded:
+
+- Usually once a morning, for yesterday.
+- Once for each day Aurora delivers late, as it is picked up.
+- After a restart, once for each day that arrived while Home Assistant was down. The startup check doesn't fire it for days already recorded, or on a new install.
+
+It doesn't fire for today's partial hourly data, which is updated on every poll.
+
+The event fires as the rows are handed to Home Assistant's recorder, which saves them a moment later. If your automation reads the statistics back, add a short delay first:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: aurora_energy_statistics_updated
+actions:
+  - delay: "00:00:10"
+  - action: notify.notify
+    data:
+      message: "Aurora+ usage for {{ trigger.event.data.date }} is in the Energy Dashboard"
+```
+
+To see it fire, go to **Developer tools → Events** and listen for `aurora_energy_statistics_updated`.
+
 To add to the Energy Dashboard:
 1. Go to **Settings → Dashboards → Energy**
 2. Under **Electricity grid**, add:
@@ -241,7 +273,7 @@ To use one in the Energy Dashboard, go to **Settings → Dashboards → Energy**
 |-----------|-----------------|-------|
 | Billing data | Every clock hour | Balance, amount owed, etc. — polled 5 seconds past each hour |
 | Usage data | Every clock hour | Reflects the previous day; Aurora releases meter data around 8–9am AEST each morning |
-| Energy Dashboard stats (historical) | Once per day | Hourly records injected once every hour of the day has been delivered (days delivered up to ~2 days late are picked up automatically); up to 7-day backfill on every HA restart |
+| Energy Dashboard stats (historical) | Once per day | Hourly records injected once every hour of the day has been delivered (days delivered up to ~2 days late are picked up automatically); up to 7-day backfill on every HA restart; fires [`aurora_energy_statistics_updated`](#statistics-updated-event) for each new day |
 | Energy Dashboard stats (today) | Every clock hour | Today's partial hourly data re-injected each poll if the API returns it |
 | Billing period totals | Every clock hour | Running kWh/cost totals for the current billing cycle |
 | Power Hours (upcoming) | Every clock hour | Active event, timeslot, and selection deadline — status reflects transitions within ~5 seconds |
