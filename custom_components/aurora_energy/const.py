@@ -1,6 +1,9 @@
 """Constants for the Aurora Energy integration."""
 DOMAIN = "aurora_energy"
 
+# Fired once per newly recorded day of Energy Dashboard statistics (#30).
+EVENT_STATISTICS_UPDATED = "aurora_energy_statistics_updated"
+
 # Config entry keys
 CONF_ID_TOKEN = "id_token"
 CONF_SERVICE_AGREEMENT_ID = "service_agreement_id"

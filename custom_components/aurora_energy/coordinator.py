@@ -35,6 +35,7 @@ from .api import AuroraApiClient, TokenRefreshError
 from .const import (
     BACKFILL_DAYS,
     DOMAIN,
+    EVENT_STATISTICS_UPDATED,
     SENSOR_ACTUAL_BALANCE,
     SENSOR_AUTO_PAYMENT,
     SENSOR_BALANCE_UPDATED,
@@ -583,6 +584,9 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Last row this run queued for each statistic from a past day, as
         # (start, sum). The recorder may not have committed it yet.
         self._queued_rows: dict[str, tuple[datetime.datetime, float]] = {}
+        # Days EVENT_STATISTICS_UPDATED has been fired for since startup, so the
+        # startup reconcile and the first poll never both announce one day.
+        self._announced_dates: set[str] = set()
 
     # ------------------------------------------------------------------
     # Core update method
@@ -1052,6 +1056,12 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         day_start = dt_util.parse_datetime(chain[0][0])
         if day_start is None:
             return
+        # Complete days recorded for the first time. Yesterday re-injected on
+        # top of a late day was already announced, so it is not announced again.
+        new_days = [
+            link[0] for link in chain
+            if link[3] and link[0] not in self._injected_dates
+        ]
         # Start every tariff seen anywhere in the chain from its sum before the
         # chain, so a tariff that only appears in its last day still continues.
         sums = await self._get_sums_before(
@@ -1066,6 +1076,27 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # and re-seeds the base, once its remaining hours arrive.
         if chain[-1][3]:
             await self._seed_today_base_if_yesterday(chain[-1][0], sums)
+        for date_key in new_days:
+            self._announce_day(date_key)
+
+    def _announce_day(self, date_key: str) -> None:
+        """Fire EVENT_STATISTICS_UPDATED for a day recorded for the first time (#30).
+
+        Fired once the day's rows are queued with the recorder, which commits
+        them shortly after. Today's partial rows and re-injections of days
+        already recorded are never announced.
+        """
+        if date_key in self._announced_dates:
+            return
+        day = _hobart_date(date_key, self._tz)
+        if day is None:
+            return
+        self._announced_dates.add(date_key)
+        self.hass.bus.async_fire(
+            EVENT_STATISTICS_UPDATED,
+            {"date": day.isoformat(), "config_entry_id": self.entry.entry_id},
+        )
+        _LOGGER.debug("Aurora+: fired %s for %s", EVENT_STATISTICS_UPDATED, day)
 
     async def _seed_today_base_if_yesterday(
         self, date_key: str, sums: dict[str, float]
@@ -1114,6 +1145,10 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         instead of from the current recorder high-water mark.
         """
         _LOGGER.info("Aurora+: reconciling last %d days of history", BACKFILL_DAYS)
+        # Days recorded before this startup. A day missing from it is new (HA
+        # was down when it arrived) and is announced; an empty set means a
+        # fresh install, whose 7-day backfill is not announced.
+        previously_injected = set(self._injected_dates)
         available: list[tuple[str, list[dict], dict]] = []
         for idx in range(-BACKFILL_DAYS, 0):
             try:
@@ -1153,6 +1188,10 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             sums = await self._inject_statistics(
                 records, date_key, sums, summary_totals=summary_totals)
         await self._seed_today_base_if_yesterday(available[-1][0], sums)
+        if previously_injected:
+            for date_key, _records, _totals in available:
+                if date_key not in previously_injected:
+                    self._announce_day(date_key)
         return sums
 
     async def _persist_state(self) -> None:

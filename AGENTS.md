@@ -43,6 +43,13 @@ The coordinator does two distinct things to feed HA's Energy Dashboard:
 - Today's base may lack a generated ID: the tariff is new since the base was taken, it was absent yesterday (e.g. a weekday-only tariff on a Monday), or the base was saved by a version before 1.1.0. `_inject_today_statistics` then fills only those IDs from `_closing_sums_before(midnight)` and persists the base. **Never** fill them with 0, and never with a bare recorder read. `_closing_sums_before` takes the later of two rows: the last row this run queued for the statistic (`_queued_rows`, recorded by `_submit_statistics` for past days only) and the last row the recorder has committed before midnight. Any row the recorder might not have committed yet was queued by this run, so it is in `_queued_rows`. Anything else was committed by an earlier run, so that read cannot race.
 - The named statistics keep their existing paths, including `setdefault(0.0)` for a named ID missing from the base. The generated-ID code adds no awaits when an account has no other tariffs.
 
+**Statistics updated event (#30).** `_announce_day` fires `EVENT_STATISTICS_UPDATED` (`aurora_energy_statistics_updated`, data `{date: Hobart-local ISO date, config_entry_id}`) for a complete past day recorded for the **first time**. Users automate on it, so it must stay once per day:
+
+- `_inject_recent_days` announces chain days that are complete and were not in `_injected_dates` before the chain ran. Yesterday re-chained on top of a late day is not re-announced.
+- `_reconcile_history` announces days missing from its snapshot of `_injected_dates` taken before the reconcile. An empty snapshot is a fresh install (or a wiped `Store`), whose backfill is not announced.
+- `_announced_dates` (in memory) dedupes the startup race, where the first poll and the background reconcile can both record yesterday.
+- Never announce from the today path or from `mark_injected=False` injections. The event fires when rows are queued with the recorder, not committed; the README tells users to delay before reading statistics back.
+
 `StatisticData.sum` is a monotonically-increasing cumulative total; `StatisticData.state` is the per-period (hourly) value. All metadata in `_STAT_METADATA`, and the generated metadata, uses `StatisticMeanType.NONE` + explicit `unit_class` (required for HA 2026.11 — the older `has_mean` bool was removed).
 
 ### API quirks that have already burned us
