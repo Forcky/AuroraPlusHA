@@ -40,6 +40,7 @@ from .const import (
     SENSOR_OVERDUE_AMOUNT,
     SENSOR_PH_END,
     SENSOR_PH_EVENT_NAME,
+    SENSOR_PH_EVENTS,
     SENSOR_PH_FIRST_SLOT_START,
     SENSOR_PH_SLOTS,
     SENSOR_PH_SELECTION_DEADLINE,
@@ -98,7 +99,10 @@ SENSOR_DESCRIPTIONS: tuple[AuroraSensorEntityDescription, ...] = (
     ),
     AuroraSensorEntityDescription(
         key=SENSOR_AMOUNT_OWED,
-        name="Amount Owed",
+        # Aurora's field is "AmountOwed", but it holds the billed balance with
+        # credit positive, not an amount owed (#33). The key, and so the
+        # unique_id and existing entity IDs, stay as they were.
+        name="Billed Balance",
         data_key="amount_owed",
         native_unit_of_measurement="AUD",
         device_class=SensorDeviceClass.MONETARY,
@@ -534,6 +538,12 @@ class AuroraSensor(CoordinatorEntity[AuroraCoordinator], SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = _device_info(entry, serial_number)
+        if description.key == SENSOR_AMOUNT_OWED:
+            # Renamed to Billed Balance in 1.5.0 (#33). Suggest the old entity
+            # ID so new installs match existing ones, the dashboard and the
+            # docs. HA uses it only when the registry has no entry yet, and
+            # adds _2 for a second account as before.
+            self.entity_id = "sensor.aurora_energy_amount_owed"
 
     @property
     def native_value(self) -> Optional[Any]:
@@ -547,10 +557,13 @@ class AuroraSensor(CoordinatorEntity[AuroraCoordinator], SensorEntity):
 
     @property
     def extra_state_attributes(self) -> Optional[dict[str, Any]]:
-        """Power Hour Status carries the offered timeslots as a ``slots`` attribute."""
+        """Power Hour Status carries ``slots`` (the event shown) and ``events`` (every live event)."""
         if self.entity_description.key != SENSOR_PH_STATUS or self.coordinator.data is None:
             return None
-        return {"slots": self.coordinator.data.get(SENSOR_PH_SLOTS, [])}
+        return {
+            "slots": self.coordinator.data.get(SENSOR_PH_SLOTS, []),
+            "events": self.coordinator.data.get(SENSOR_PH_EVENTS, []),
+        }
 
     @property
     def last_reset(self) -> Optional[datetime.datetime]:

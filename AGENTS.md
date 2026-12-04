@@ -50,6 +50,10 @@ The coordinator does two distinct things to feed HA's Energy Dashboard:
 - `_announced_dates` (in memory) dedupes the startup race, where the first poll and the background reconcile can both record yesterday.
 - Never announce from the today path or from `mark_injected=False` injections. The event fires when rows are queued with the recorder, not committed; the README tells users to delay before reading statistics back.
 
+**Power Hour Status attributes.** `slots` belongs to the most relevant event (the one the sensors show). `events` (1.5.0, #33) lists every live event in the same ranking, so `events[0]` is always that event; keep the two consistent by building both from the one sorted `candidates` list in `_parse`.
+
+**Renamed sensor (1.5.0, #33).** `SENSOR_AMOUNT_OWED` is displayed as **Billed Balance**, because Aurora's `AmountOwed` is the billed balance with credit positive. Its key and unique_id stay `amount_owed`, and `AuroraSensor.__init__` suggests the entity ID `sensor.aurora_energy_amount_owed` so new installs match existing ones and the dashboard. Never change a sensor's `key`: that is a breaking change for every install.
+
 **Power Hour events (1.4.0).** `EVENT_POWERHOUR_OFFERED` fires once per `PowerHourEventId` first seen in `/powerhour/upcoming-active`; `EVENT_POWERHOUR_SAVINGS` once per event whose `Customer.Cost` first appears in `/powerhour/all` (fetched once a day). Rules:
 
 - The announced IDs (`announced_powerhour_ids`, `credited_powerhour_ids`) are persisted in the `Store`, so a restart never re-announces. `None` (key absent: a fresh install, or an upgrade from before 1.4.0) means "seed silently from the first successful fetch". **Never** treat a failed fetch as an empty list, or the next good fetch announces every existing event.

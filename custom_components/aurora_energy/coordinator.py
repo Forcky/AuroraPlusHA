@@ -51,6 +51,7 @@ from .const import (
     SENSOR_OVERDUE_AMOUNT,
     SENSOR_PH_END,
     SENSOR_PH_EVENT_NAME,
+    SENSOR_PH_EVENTS,
     SENSOR_PH_FIRST_SLOT_START,
     SENSOR_PH_SLOTS,
     SENSOR_PH_SELECTION_DEADLINE,
@@ -187,6 +188,7 @@ def _summarise_powerhour_event(
         })
 
     summary: dict[str, Any] = {
+        "id": event.get("PowerHourEventId"),
         "name": event.get("EventName"),
         "offer_expiry": offer_expiry,
         "first_bookable": first_bookable,
@@ -813,9 +815,26 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             if summary is not None
         ]
+        _epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        candidates.sort(key=lambda s: (s["rank"], s["sort_key"] or _epoch))
+        # Every live event, most relevant first, so events[0] is the one the
+        # sensors describe (#33: a booking in one event alongside another
+        # event's open offer).
+        data[SENSOR_PH_EVENTS] = [
+            {
+                "id": s["id"],
+                "name": s["name"],
+                "status": s["status"],
+                "start": _iso(s.get("start")),
+                "end": _iso(s.get("end")),
+                "selection_deadline": _iso(s["offer_expiry"]),
+                "first_slot_start": _iso(s["first_bookable"]),
+                "slots": s["slots"],
+            }
+            for s in candidates
+        ]
         if candidates:
-            _epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
-            best = min(candidates, key=lambda s: (s["rank"], s["sort_key"] or _epoch))
+            best = candidates[0]
             data[SENSOR_PH_STATUS]             = best["status"]
             data[SENSOR_PH_EVENT_NAME]         = best["name"]
             data[SENSOR_PH_START]              = best["start"]
