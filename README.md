@@ -121,6 +121,47 @@ If setup succeeds, a device called **Aurora Energy** will appear with all sensor
 
 > **Note:** The coordinator evaluates the start and end timestamps on every poll and sets the status to `active` directly — your dashboard can use a simple `condition: state` check rather than comparing timestamps in a template. Because polling is aligned to the clock hour, status transitions are reflected within ~5 seconds of the event start or end time.
 
+### Power Hour events
+
+From 1.4.0 the integration also fires two events for automations. Each fires once per Power Hour event and is never repeated after a restart.
+
+**`aurora_energy_powerhour_offered`** fires when the integration first sees a new Power Hour event. That includes an offer announced while another is open or already booked, which no change in **Power Hour Status** would show, because the sensors only describe the most relevant event. It arrives with the hourly poll.
+
+| Field | Meaning |
+|-------|---------|
+| `power_hour_event_id` | Aurora's ID for the event |
+| `name` | The event name, e.g. `Spring into Summer` |
+| `status` | `selection_pending`, or `confirmed`/`active` if you booked it before the integration saw it |
+| `start`, `end` | The window the offered slots cover (earliest start to latest end); your booked slot once you've booked |
+| `first_slot_start` | The earliest slot you can still book |
+| `selection_deadline` | When booking closes |
+| `slots` | Every offered slot, as in the `slots` attribute above |
+| `config_entry_id` | The integration entry, if you have more than one Aurora+ account |
+
+**`aurora_energy_powerhour_savings`** fires when Aurora+ posts what you saved in a Power Hour, which it does some time after the event ends. The integration checks for that once a day, so the event can come a day or more after your Power Hour.
+
+| Field | Meaning |
+|-------|---------|
+| `power_hour_event_id`, `name` | As above |
+| `savings` | What you saved, in AUD (Aurora's `Cost`, made positive) |
+| `usage_kwh` | The energy you used during your slot, if Aurora reports it |
+| `start`, `end` | Your booked slot, if you booked one |
+| `config_entry_id` | As above |
+
+Times are ISO datetimes in UTC; use `as_local(as_datetime(...))` in a template for Hobart time. For example:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: aurora_energy_powerhour_savings
+actions:
+  - action: notify.notify
+    data:
+      message: "You saved ${{ '%.2f' | format(trigger.event.data.savings) }} in {{ trigger.event.data.name }}"
+```
+
+When you first install or update to 1.4.0, the events that already exist are recorded without firing anything. Only offers and savings that appear after that fire an event.
+
 ### Disabled by default
 
 The following sensors exist but are disabled by default. Enable them via **Settings → Devices → Aurora Energy → entities** if needed.
@@ -153,9 +194,12 @@ Two automation blueprints turn the sensors above into notifications. Click a but
 
 Notifies you when:
 
-- Aurora+ offers a new Power Hour (**Power Hour Status** changes to `selection_pending`)
+- Aurora+ offers a new Power Hour, including one announced while another is open or booked (the [`aurora_energy_powerhour_offered`](#power-hour-events) event)
 - the selection deadline is within your chosen lead time (default 1 day) and you still haven't booked a slot
 - your Power Hour starts (`active`), and when it ends
+- Aurora+ posts what you saved, e.g. *You saved $1.84 in Spring into Summer* (the [`aurora_energy_powerhour_savings`](#power-hour-events) event; turn off **Notify about savings** if you don't want these)
+
+The offer and savings notifications need integration 1.4.0 or later. If you imported the blueprint before 1.4.0, re-import it to get them: go to **Settings → Automations & scenes → Blueprints**, open the menu on *Aurora Energy — Power Hour notifications* and choose **Re-import blueprint**. Until you do, your existing blueprint keeps working as before.
 
 You pick the **Power Hour Status** and **Power Hour Selection Deadline** sensors, the reminder lead time and the notification action. Messages include the event name, the offered slots, the earliest slot you can still book and the deadline, read from the other Power Hour sensors. Those are in a collapsed *Sensors used in messages* section, pre-filled with the integration's entity IDs; change them only if you renamed the entities. Status changes arrive with the hourly poll, so start and end notifications come within seconds of the hour. A status that drops to `unavailable` for a failed poll or a restart doesn't trigger anything.
 
@@ -176,7 +220,7 @@ Both blueprints default to a notification in Home Assistant itself. Each new not
     message: "{{ message }}"
 ```
 
-The blueprints also provide `notification_type` (Power Hour: `offer`, `reminder`, `start` or `end`) and `period` (tariff: `peak` or `off_peak`) if you want to handle them differently.
+The blueprints also provide `notification_type` (Power Hour: `offer`, `reminder`, `start`, `end` or `savings`) and `period` (tariff: `peak` or `off_peak`) if you want to handle them differently.
 
 ---
 
