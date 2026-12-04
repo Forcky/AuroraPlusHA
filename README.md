@@ -78,7 +78,7 @@ If setup succeeds, a device called **Aurora Energy** will appear with all sensor
 |--------|-------------|------|
 | Estimated Balance | Current account balance | AUD |
 | Actual Balance | Account balance as at Aurora's last daily update (see **Balance Last Updated**). **Estimated Balance** is the figure the Aurora+ app shows as *Balance* | AUD |
-| Amount Owed | Outstanding amount due | AUD |
+| Billed Balance | Your balance on bills issued so far, before charges not yet billed. Positive is credit. Called **Amount Owed** before 1.5.0; its entity ID is still `sensor.aurora_energy_amount_owed` (see [Balances](#balances)) | AUD |
 | Unbilled Amount | Charges not yet on a bill | AUD |
 | Average Daily Usage | Average daily spend | AUD |
 | Bill Total Amount | Most recent bill total | AUD |
@@ -104,6 +104,17 @@ If setup succeeds, a device called **Aurora Energy** will appear with all sensor
 | Overdue Amount | Amount currently overdue | AUD |
 | Unpaid Bills | Count of unpaid bills | — |
 
+### Balances
+
+Aurora+ reports several balances. In each one, a **positive figure is credit** and a negative one is money you owe:
+
+- **Billed Balance:** your balance on the bills issued so far, without the charges since your last bill. Aurora's API calls this field `AmountOwed`, which is why the sensor was called **Amount Owed** before 1.5.0, but it is not an amount owed: a credit of $83.92 reads `83.92`.
+- **Unbilled Amount:** charges since your last bill that aren't on a bill yet, so usually negative.
+- **Actual Balance:** the two together, as at Aurora's last daily update. For example, a billed credit of $83.92 less $6.01 not yet billed gives an Actual Balance of $77.91.
+- **Estimated Balance:** the figure the Aurora+ app shows as *Balance*.
+
+The renamed sensor keeps its entity ID, `sensor.aurora_energy_amount_owed`, so automations and dashboards that use it carry on working. Only its name changes, unless you gave it a name of your own.
+
 **Power Hour Status values:**
 
 | Value | Meaning |
@@ -114,6 +125,8 @@ If setup succeeds, a device called **Aurora Energy** will appear with all sensor
 | `active` | Your Power Hours timeslot is currently running — electricity is free right now |
 
 > **Offered timeslots:** while an event is live, **Power Hour Status** carries a `slots` attribute — every timeslot Aurora+ offers for the event, sorted by start, each as `{start, end, expiry, bookable, booked}` (ISO datetimes in UTC; use `as_local(as_datetime(...))` in a template for Hobart time; `expiry` is when that slot stops being bookable, ~5 minutes before it starts). `booked` is true for the slot you have booked. Aurora+ lets you change your slot until 5 minutes before the new one starts, so after you book, the other slots stay `bookable` until their own `expiry`; the booked slot itself reads `bookable: false`, and once it starts every slot does. `bookable` is worked out on the hourly poll, so a slot can still read `true` for up to an hour after its `expiry`; compare `expiry` with `now()` if you need it exact. It is an empty list when there is no event. Use it to list or rank the actual slots, e.g. `{{ state_attr('sensor.aurora_energy_power_hour_status', 'slots') | selectattr('bookable') | list }}`.
+
+> **Every live event:** `slots` and the other Power Hour sensors describe only the most relevant event (see the note below). When Aurora runs several at once, for example a slot you've booked in one event while another event's offer is still open, **Power Hour Status** also carries an `events` attribute (from 1.5.0). It lists every live event, most relevant first, so `events[0]` is the one the sensors show. Each entry has `id`, `name`, `status` (`selection_pending`, `confirmed` or `active`), `start`, `end`, `selection_deadline`, `first_slot_start` and `slots`, with the same meanings as the sensors and the `slots` attribute. Events whose offer has closed and whose booked slot has finished are left out. To list the events you can still book in: `{{ state_attr('sensor.aurora_energy_power_hour_status', 'events') | selectattr('status', 'eq', 'selection_pending') | map(attribute='name') | list }}`.
 
 > **Dashboard tip:** to show "Power Hours available — book before X", combine **Power Hour First Slot Start** with **Power Hour Selection Deadline** while status is `selection_pending`. Individual slots close ~5 minutes before they start, so the first-slot sensor advances to the next bookable slot as earlier ones lapse (refreshed on the hourly poll).
 

@@ -102,7 +102,7 @@ views:
             name: Estimated Balance
           - type: tile
             entity: sensor.aurora_energy_amount_owed
-            name: Amount Owed
+            name: Billed Balance
           - type: tile
             entity: sensor.aurora_energy_unbilled_amount
             name: Unbilled Amount
