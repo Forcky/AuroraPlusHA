@@ -25,7 +25,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -35,6 +35,8 @@ from .api import AuroraApiClient, TokenRefreshError
 from .const import (
     BACKFILL_DAYS,
     DOMAIN,
+    EVENT_POWERHOUR_OFFERED,
+    EVENT_POWERHOUR_SAVINGS,
     EVENT_STATISTICS_UPDATED,
     SENSOR_ACTUAL_BALANCE,
     SENSOR_AUTO_PAYMENT,
@@ -113,6 +115,11 @@ def _hobart_date(
     if start_dt is None:
         return None
     return dt_util.as_utc(start_dt).astimezone(tz).date()
+
+
+def _iso(value: Optional[datetime.datetime]) -> Optional[str]:
+    """ISO string of an aware datetime for bus event data, or None."""
+    return value.isoformat() if value is not None else None
 
 
 def _parse_hobart_naive(
@@ -587,6 +594,14 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Days EVENT_STATISTICS_UPDATED has been fired for since startup, so the
         # startup reconcile and the first poll never both announce one day.
         self._announced_dates: set[str] = set()
+        # PowerHourEventIds already announced as offered / as having savings,
+        # persisted so a restart never re-announces them. None until the first
+        # successful fetch seeds them silently (a fresh install, or an upgrade
+        # from before 1.4.0), so events that already existed are not announced.
+        self._offered_ph_ids: Optional[set[int]] = None
+        self._credited_ph_ids: Optional[set[int]] = None
+        # Bus events built during an update, fired once its sensors are written.
+        self._pending_events: list[tuple[str, dict[str, Any]]] = []
 
     # ------------------------------------------------------------------
     # Core update method
@@ -599,6 +614,10 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             stored = await self._store.async_load() or {}
             self._injected_dates = set(stored.get("injected_dates", []))
             self._today_base_sums = dict(stored.get("today_base_sums") or {})
+            offered = stored.get("announced_powerhour_ids")
+            self._offered_ph_ids = set(offered) if offered is not None else None
+            credited = stored.get("credited_powerhour_ids")
+            self._credited_ph_ids = set(credited) if credited is not None else None
             date_str = stored.get("today_base_date")
             if date_str:
                 try:
@@ -634,11 +653,13 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         powerhour_upcoming: list[dict] = []
         try:
             powerhour_upcoming = await self.client.async_get_powerhour_upcoming()
+            await self._queue_powerhour_offers(powerhour_upcoming)
             today = dt_util.now().date()
             if self._last_powerhour_all_date != today:
                 ph_all = await self.client.async_get_powerhour_all()
                 self._last_powerhour_all_date = today
                 self._powerhour_savings_cache = self._calculate_total_savings(ph_all)
+                await self._queue_powerhour_savings(ph_all)
         except Exception as err:
             _LOGGER.warning("Aurora+: Power Hours fetch failed: %s", err)
 
@@ -1207,6 +1228,17 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if self._today_base_date
                     else None
                 ),
+                # None (not yet seeded) is saved as None, so it stays unseeded.
+                "announced_powerhour_ids": (
+                    sorted(self._offered_ph_ids)
+                    if self._offered_ph_ids is not None
+                    else None
+                ),
+                "credited_powerhour_ids": (
+                    sorted(self._credited_ph_ids)
+                    if self._credited_ph_ids is not None
+                    else None
+                ),
             }
         )
 
@@ -1455,6 +1487,100 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 queued = self._queued_rows.get(stat_id)
                 if queued is None or last["start"] >= queued[0]:
                     self._queued_rows[stat_id] = (last["start"], last["sum"])
+
+    # ------------------------------------------------------------------
+    # Power Hour bus events (offered, savings)
+    # ------------------------------------------------------------------
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Write the sensors, then fire the bus events this update queued.
+
+        Firing after the sensors means an automation triggered by one of these
+        events reads the new sensor values, and queues behind any state-change
+        triggers from the same update (the blueprint's "end" before "offer").
+        """
+        super().async_update_listeners()
+        pending, self._pending_events = self._pending_events, []
+        for event_type, data in pending:
+            self.hass.bus.async_fire(event_type, data)
+
+    async def _queue_powerhour_offers(self, events: list[dict[str, Any]]) -> None:
+        """Queue EVENT_POWERHOUR_OFFERED for each Power Hour event seen for the first time.
+
+        Aurora often has several events open at once, and the Power Hour
+        sensors describe only the most relevant one, so a status change alone
+        misses an offer announced while another is open or booked.
+        """
+        ids = {
+            e["PowerHourEventId"] for e in events
+            if e.get("PowerHourEventId") is not None
+        }
+        if self._offered_ph_ids is None:
+            self._offered_ph_ids = ids
+            await self._persist_state()
+            return
+        new = [
+            e for e in events
+            if e.get("PowerHourEventId") is not None
+            and e["PowerHourEventId"] not in self._offered_ph_ids
+        ]
+        if not new:
+            return
+        now_utc = dt_util.utcnow()
+        for event in new:
+            self._offered_ph_ids.add(event["PowerHourEventId"])
+            summary = _summarise_powerhour_event(event, now_utc, self._tz)
+            if summary is None:
+                continue  # Spent before this integration first saw it.
+            self._pending_events.append((EVENT_POWERHOUR_OFFERED, {
+                "power_hour_event_id": event["PowerHourEventId"],
+                "name": summary["name"],
+                "status": summary["status"],
+                "start": _iso(summary.get("start")),
+                "end": _iso(summary.get("end")),
+                "first_slot_start": _iso(summary["first_bookable"]),
+                "selection_deadline": _iso(summary["offer_expiry"]),
+                "slots": summary["slots"],
+                "config_entry_id": self.entry.entry_id,
+            }))
+        await self._persist_state()
+
+    async def _queue_powerhour_savings(self, events: list[dict[str, Any]]) -> None:
+        """Queue EVENT_POWERHOUR_SAVINGS for each event whose savings are newly posted.
+
+        Aurora fills in Customer.Cost after the event, usually only once the
+        next bill is issued, so this can be weeks after the Power Hour.
+        /powerhour/all is fetched once a day, adding up to a day on top.
+        """
+        credited = {
+            e["PowerHourEventId"]: e for e in events
+            if e.get("PowerHourEventId") is not None
+            and (e.get("Customer") or {}).get("Cost") is not None
+        }
+        if self._credited_ph_ids is None:
+            self._credited_ph_ids = set(credited)
+            await self._persist_state()
+            return
+        new = [eid for eid in credited if eid not in self._credited_ph_ids]
+        if not new:
+            return
+        for eid in new:
+            event = credited[eid]
+            customer = event.get("Customer") or {}
+            accepted = event.get("TimeslotAccepted") or {}
+            usage = customer.get("Usage")
+            self._credited_ph_ids.add(eid)
+            self._pending_events.append((EVENT_POWERHOUR_SAVINGS, {
+                "power_hour_event_id": eid,
+                "name": event.get("EventName"),
+                "savings": round(abs(float(customer["Cost"])), 2),
+                "usage_kwh": float(usage) if usage is not None else None,
+                "start": _iso(_parse_hobart_naive(accepted.get("StartDateTime"), self._tz)),
+                "end": _iso(_parse_hobart_naive(accepted.get("EndDateTime"), self._tz)),
+                "config_entry_id": self.entry.entry_id,
+            }))
+        await self._persist_state()
 
     def _calculate_total_savings(self, events: list[dict]) -> Optional[float]:
         """Sum abs(Customer.Cost) for all completed Power Hour events.

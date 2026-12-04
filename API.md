@@ -455,7 +455,7 @@ Returns current and upcoming Power Hour events for the authenticated account.
 | `TimeslotAccepted.EndDateTime` | local datetime | When the customer's free-power window ends |
 | `TimeslotAll` | array | All available timeslots to choose from |
 | `Customer.Usage` | float or null | kWh used during the event — populated after the event completes |
-| `Customer.Cost` | float or null | Savings earned during the event — populated after the event completes |
+| `Customer.Cost` | float or null | Savings earned during the event — populated after the event completes, usually only once the next bill is issued |
 
 **Key notes:**
 - All `StartDateTime`, `EndDateTime`, and `OfferExpiryDateTime` values are **naive local time** (Australia/Hobart) with **no timezone suffix** — must be interpreted as `Australia/Hobart` when converting to UTC

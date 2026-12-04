@@ -2,14 +2,14 @@ blueprint:
   name: Aurora Energy — Power Hour notifications
   description: >-
     Sends a notification when Aurora+ offers a new Power Hour, when the
-    selection deadline is close and you haven't booked a slot, and when your
-    Power Hour starts and ends. Needs the Aurora Energy Tasmania (Aurora+)
-    integration.
+    selection deadline is close and you haven't booked a slot, when your
+    Power Hour starts and ends, and when Aurora+ posts what you saved. Needs
+    the Aurora Energy Tasmania (Aurora+) integration, version 1.4.0 or later.
 
 
     Your notification action can use `{{ title }}` and `{{ message }}`, and
-    `{{ notification_type }}` (`offer`, `reminder`, `start` or `end`) if you
-    want to handle the four differently.
+    `{{ notification_type }}` (`offer`, `reminder`, `start`, `end` or
+    `savings`) if you want to handle them differently.
   domain: automation
   source_url: https://github.com/Forcky/AuroraPlusHA/blob/main/blueprints/automation/aurora_energy/power_hour.yaml
   homeassistant:
@@ -45,6 +45,15 @@ blueprint:
       selector:
         duration:
           enable_day: true
+    notify_savings:
+      name: Notify about savings
+      description: >-
+        Send a notification when Aurora+ posts what you saved in a Power Hour.
+        Aurora+ usually only posts it after your next bill, so this can come
+        weeks after the Power Hour itself.
+      default: true
+      selector:
+        boolean: {}
     notify_action:
       name: Notification action
       description: >-
@@ -103,10 +112,11 @@ blueprint:
                   domain: sensor
                   device_class: timestamp
 
-# One status change can fire two triggers (a Power Hour ending while another
-# offer is open), so queue rather than drop the second run. Queued runs go in
-# trigger order, which is why "end" is listed before "offer": the offer is
-# the notification left showing.
+# One poll can fire several triggers (a Power Hour ending in the same poll
+# that a new offer arrives), so queue rather than drop the later runs. The
+# integration fires its offer and savings events after it has written the
+# sensors, so they queue behind "start" and "end": the offer is the
+# notification left showing.
 mode: queued
 max: 10
 
@@ -116,6 +126,7 @@ trigger_variables:
   lead_time: !input reminder_lead_time
 
 variables:
+  notify_savings: !input notify_savings
   event_entity: !input event_sensor
   start_entity: !input start_sensor
   end_entity: !input end_sensor
@@ -138,13 +149,14 @@ triggers:
     not_to:
       - unavailable
       - unknown
-  - trigger: state
+  # Fired once for each new Power Hour event, including one announced while
+  # another is open or booked, which a change in the status sensor misses.
+  - trigger: event
     id: offer
-    entity_id: !input status_sensor
-    to: selection_pending
-    not_from:
-      - unavailable
-      - unknown
+    event_type: aurora_energy_powerhour_offered
+  - trigger: event
+    id: savings
+    event_type: aurora_energy_powerhour_savings
   # The deadline of an offer you haven't booked is within the lead time.
   # Re-evaluated every minute because it uses now(). "for" rides out the
   # moment mid-update when the status already says selection_pending but the
@@ -159,6 +171,18 @@ triggers:
     for:
       seconds: 5
 
+conditions:
+  # An offer first seen already booked (you booked it within the hour) needs
+  # no "new offer" notification. Savings of $0 are not worth one either.
+  - condition: template
+    value_template: >-
+      {%- if trigger.id == 'offer' -%}
+        {{ trigger.event.data.status == 'selection_pending' }}
+      {%- elif trigger.id == 'savings' -%}
+        {{ notify_savings and (trigger.event.data.savings or 0) > 0 }}
+      {%- else -%} true
+      {%- endif -%}
+
 actions:
   # The status sensor is written first in each poll; the event, time and
   # deadline sensors are written straight after it in the same update. Yield
@@ -167,24 +191,31 @@ actions:
       seconds: 1
   - variables:
       notification_type: "{{ trigger.id }}"
+      # Offer and savings messages describe the event that fired, which need
+      # not be the one the sensors show; the others read the sensors.
+      ev: "{{ trigger.event.data if trigger.platform == 'event' else {} }}"
       event_name: >-
-        {{ states(event_entity) if has_value(event_entity) else 'Power Hour' }}
+        {%- if ev.name -%} {{ ev.name }}
+        {%- elif has_value(event_entity) -%} {{ states(event_entity) }}
+        {%- else -%} Power Hour
+        {%- endif -%}
       deadline_time: >-
-        {%- set d = states(deadline_entity) | as_datetime(none) -%}
+        {%- set d = (ev.selection_deadline if trigger.id == 'offer' else states(deadline_entity)) | as_datetime(none) -%}
         {{ as_local(d).strftime('%a %-d %b %H:%M') if d is not none else '' }}
       start_time: >-
-        {%- set d = states(start_entity) | as_datetime(none) -%}
+        {%- set d = (ev.start if ev else states(start_entity)) | as_datetime(none) -%}
         {{ as_local(d).strftime('%a %-d %b %H:%M') if d is not none else '' }}
       end_time: >-
-        {%- set d = states(end_entity) | as_datetime(none) -%}
+        {%- set d = (ev.end if ev else states(end_entity)) | as_datetime(none) -%}
         {{ as_local(d).strftime('%a %-d %b %H:%M') if d is not none else '' }}
       first_slot_time: >-
-        {%- set d = states(first_slot_entity) | as_datetime(none) -%}
+        {%- set d = (ev.first_slot_start if trigger.id == 'offer' else states(first_slot_entity)) | as_datetime(none) -%}
         {{ as_local(d).strftime('%a %-d %b %H:%M') if d is not none else '' }}
       title: >-
         {%- if notification_type == 'offer' -%} New Power Hour offer
         {%- elif notification_type == 'reminder' -%} Book your Power Hour
         {%- elif notification_type == 'start' -%} Power Hour started
+        {%- elif notification_type == 'savings' -%} Power Hour savings
         {%- else -%} Power Hour ended
         {%- endif -%}
       message: >-
@@ -200,6 +231,9 @@ actions:
         {%- elif notification_type == 'start' -%}
           {{ event_name }} has started
           {%- if end_time %} and runs until {{ end_time }}{% endif %}.
+        {%- elif notification_type == 'savings' -%}
+          You saved ${{ '%.2f' | format(ev.savings) }} in {{ event_name }}
+          {%- if start_time %} ({{ start_time }}){% endif %}.
         {%- else -%}
           Your Power Hour has ended.
         {%- endif -%}

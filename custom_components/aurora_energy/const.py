@@ -3,6 +3,10 @@ DOMAIN = "aurora_energy"
 
 # Fired once per newly recorded day of Energy Dashboard statistics (#30).
 EVENT_STATISTICS_UPDATED = "aurora_energy_statistics_updated"
+# Fired once per Power Hour event: when it is first offered, and when Aurora
+# posts its savings.
+EVENT_POWERHOUR_OFFERED = "aurora_energy_powerhour_offered"
+EVENT_POWERHOUR_SAVINGS = "aurora_energy_powerhour_savings"
 
 # Config entry keys
 CONF_ID_TOKEN = "id_token"
