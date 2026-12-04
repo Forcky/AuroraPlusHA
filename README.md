@@ -138,7 +138,7 @@ From 1.4.0 the integration also fires two events for automations. Each fires onc
 | `slots` | Every offered slot, as in the `slots` attribute above |
 | `config_entry_id` | The integration entry, if you have more than one Aurora+ account |
 
-**`aurora_energy_powerhour_savings`** fires when Aurora+ posts what you saved in a Power Hour, which it does some time after the event ends. The integration checks for that once a day, so the event can come a day or more after your Power Hour.
+**`aurora_energy_powerhour_savings`** fires when Aurora+ posts what you saved in a Power Hour. Aurora+ usually only does that after your next bill, so the event can come weeks after the Power Hour itself. The integration checks once a day, so it arrives within a day of Aurora+ posting the savings.
 
 | Field | Meaning |
 |-------|---------|
@@ -197,7 +197,7 @@ Notifies you when:
 - Aurora+ offers a new Power Hour, including one announced while another is open or booked (the [`aurora_energy_powerhour_offered`](#power-hour-events) event)
 - the selection deadline is within your chosen lead time (default 1 day) and you still haven't booked a slot
 - your Power Hour starts (`active`), and when it ends
-- Aurora+ posts what you saved, e.g. *You saved $1.84 in Spring into Summer* (the [`aurora_energy_powerhour_savings`](#power-hour-events) event; turn off **Notify about savings** if you don't want these)
+- Aurora+ posts what you saved, usually after your next bill, e.g. *You saved $1.84 in Spring into Summer* (the [`aurora_energy_powerhour_savings`](#power-hour-events) event; turn off **Notify about savings** if you don't want these)
 
 The offer and savings notifications need integration 1.4.0 or later. If you imported the blueprint before 1.4.0, re-import it to get them: go to **Settings → Automations & scenes → Blueprints**, open the menu on *Aurora Energy — Power Hour notifications* and choose **Re-import blueprint**. Until you do, your existing blueprint keeps working as before.
 

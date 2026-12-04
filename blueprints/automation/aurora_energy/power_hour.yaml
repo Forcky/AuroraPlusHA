@@ -49,8 +49,8 @@ blueprint:
       name: Notify about savings
       description: >-
         Send a notification when Aurora+ posts what you saved in a Power Hour.
-        Aurora+ posts it some time after the Power Hour ends, and the
-        integration checks once a day, so it can arrive a day or more later.
+        Aurora+ usually only posts it after your next bill, so this can come
+        weeks after the Power Hour itself.
       default: true
       selector:
         boolean: {}

@@ -1549,8 +1549,9 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _queue_powerhour_savings(self, events: list[dict[str, Any]]) -> None:
         """Queue EVENT_POWERHOUR_SAVINGS for each event whose savings are newly posted.
 
-        Aurora fills in Customer.Cost some time after an event finishes.
-        /powerhour/all is fetched once a day, so this lags by up to a day.
+        Aurora fills in Customer.Cost after the event, usually only once the
+        next bill is issued, so this can be weeks after the Power Hour.
+        /powerhour/all is fetched once a day, adding up to a day on top.
         """
         credited = {
             e["PowerHourEventId"]: e for e in events
