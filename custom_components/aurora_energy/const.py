@@ -69,6 +69,7 @@ SENSOR_PH_SELECTION_DEADLINE = "powerhour_selection_deadline"
 SENSOR_PH_TOTAL_SAVINGS      = "powerhour_total_savings"
 SENSOR_PH_FIRST_SLOT_START   = "powerhour_first_slot_start"
 SENSOR_PH_SLOTS              = "powerhour_slots"  # attribute data on Power Hour Status (not its own sensor)
+SENSOR_PH_EVENTS             = "powerhour_events"  # attribute data: every live event (#33)
 
 # Group A: extra fields already in /customers/current response
 SENSOR_BILL_DUE          = "bill_due_date"

@@ -231,6 +231,7 @@ Returns account and billing information for the authenticated customer.
 - Always select the **active premise** (`IsActive: true`) — closed premises may have a different (wrong) `ServiceAgreementID`
 - Billing fields (`EstimatedBalance`, `AmountOwed`, `UnbilledAmount`, `AverageDailyUsage`, `BillTotalAmount`, etc.) are on the **premise object**, not the top-level customer object
 - `EstimatedBalance` and `UsageDaysRemaining` may be `null` for standard billing accounts (non-PAYG)
+- **Balance sign: positive is credit.** Confirmed on a user's account in credit (issue #33): `AmountOwed` 83.92 and `AccountBalance` 83.92 (their credit on the bill issued that day), `UnbilledAmount` -6.01, `ActualBalance` 77.91. So `ActualBalance` = `AmountOwed` + `UnbilledAmount`, and despite its name `AmountOwed` is the billed balance with credit positive, not an amount owed. The integration shows it as **Billed Balance**. The fixture below, whose `ActualBalance` equals its `UnbilledAmount`, fits the same rule with no billed balance. Not yet seen: `AmountOwed` on an account that owes money
 - The `NMI` (National Metering Identifier) in `Meters[0]` is needed as a query parameter for the usage endpoint
 
 **Additional premise fields (may be null depending on account state):**
@@ -247,7 +248,7 @@ Entries marked *(fixture)* come from another Aurora+ client's recorded responses
 | `CurrentTimeOfUsePeriodEndDate` | ISO 8601 UTC string or null | End of the **current peak/off-peak window**, not the end of a contract. The fixture has `"2025-12-26T11:00:01Z"`, which is 21:00:01 AEST (22:00 AEDT local), alongside `CurrentTimeOfUseType: "PEAK"`. That is the end of the weekday 4–9 pm AEST evening peak. The integration parses this field but doesn't show it: its *T93 Tariff Period End* sensor is computed from the fixed AEST schedule. *(fixture)* |
 | `HasActivePaymentExtension` | bool | Whether a payment extension arrangement is active |
 | `HasActivePaymentPlans` | bool | Whether a payment plan is active |
-| `ActualBalance` | float or null | Fixture: `-73.71`, the same as its `UnbilledAmount`, while its `EstimatedBalance` is `-81.56`. Presumably the balance as at `BalanceLastUpdatedDate`, without the estimate that `EstimatedBalance` adds. The sign convention is unconfirmed. *(fixture)* |
+| `ActualBalance` | float or null | Fixture: `-73.71`, the same as its `UnbilledAmount`, while its `EstimatedBalance` is `-81.56`. Presumably the balance as at `BalanceLastUpdatedDate`, without the estimate that `EstimatedBalance` adds. Positive is credit, and it equals `AmountOwed` + `UnbilledAmount` (see the note above; issue #33). *(fixture)* |
 | `BalanceLastUpdatedDate` | ISO 8601 string (`+00:00` offset) | Fixture: `"2025-12-23T13:00:00+00:00"` (midnight AEDT). Presumably when the balance figures were last updated. *(fixture)* |
 | `UnbilledAmountAsAt` | ISO 8601 string (`+00:00` offset) | Fixture: `"2025-12-23T13:00:00+00:00"`, the same as `BalanceLastUpdatedDate`. Presumably when `UnbilledAmount` was calculated. *(fixture)* |
 | `BillFrom` | unknown (null in fixture) | Fixture: `null`, on an account with no current bill (`BillTotalAmount: 0.0`). Presumably the start of the period the current bill covers. *(fixture)* |
