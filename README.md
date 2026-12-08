@@ -36,7 +36,7 @@ The integration is in the HACS default store, so there is nothing to add first.
 3. Restart Home Assistant
 4. Go to **Settings → Devices & Services → Add Integration**
 5. Search for **Aurora Energy Tasmania**
-6. Click the **Log in to Aurora+** link that appears, log in (tick **Keep me logged in**), then copy the full URL from your browser's address bar and paste it into Home Assistant
+6. Click the **Log in to Aurora+** link that appears, log in (tick **Keep me logged in**), then copy the full URL from your browser's address bar and paste it into Home Assistant. The Aurora+ site moves on from that URL too quickly to copy, so block it first; see [Copying the redirect URL](#copying-the-redirect-url)
 
 HACS will notify you of future updates so you can update with a single click.
 
@@ -66,9 +66,22 @@ HACS will notify you of future updates so you can update with a single click.
 2. Restart Home Assistant
 3. Go to **Settings → Devices & Services → Add Integration**
 4. Search for **Aurora Energy Tasmania**
-5. Click the **Log in to Aurora+** link, log in (tick **Keep me logged in**), copy the full URL from your browser's address bar, and paste it into Home Assistant
+5. Click the **Log in to Aurora+** link, log in (tick **Keep me logged in**), copy the full URL from your browser's address bar, and paste it into Home Assistant (see [Copying the redirect URL](#copying-the-redirect-url))
 
 If setup succeeds, a device called **Aurora Energy** will appear with all sensors populated. Its serial number is the service agreement ID of your active Aurora+ premise.
+
+### Copying the redirect URL
+
+After you log in, Aurora+ sends your browser to `https://my.auroraenergy.com.au/login/redirect?code=…`, and its site moves on from there almost at once. Block that page so the URL stays in the address bar:
+
+1. Before clicking **Log in to Aurora+**, open your browser's developer tools (F12).
+2. Find request blocking. In Chrome or Edge: ⋮ → **More tools → Network request blocking**. In Firefox: the **Network** tab's **Request Blocking** panel.
+3. Add the pattern `my.auroraenergy.com.au/login/redirect*` and make sure it is ticked.
+4. Click **Log in to Aurora+** and log in, ticking **Keep me logged in**.
+5. The redirect page fails to load. Copy the whole address bar URL, starting `https://my.auroraenergy.com.au/login/redirect?code=`, and paste it into Home Assistant.
+6. Remove the block.
+
+Don't use a URL with `#code=` instead of `?code=`: that one belongs to the Aurora+ website's own login and won't work here. Pasting the redirect URL is what lets the integration renew your session by itself. The alternative of pasting the `eyJ…` token works, but the session then can't renew itself.
 
 ---
 
@@ -340,9 +353,18 @@ To use one in the Energy Dashboard, go to **Settings → Dashboards → Energy**
 
 ## Re-authentication
 
-On first login the integration exchanges your credentials for a longer-lived token pair. The refresh token is rotated on every successful refresh, so under normal operation you will not need to re-authenticate.
+Aurora+ sessions end about once a month, however often the integration refreshes them. From 1.6.0 the integration starts a new one itself, so you shouldn't need to re-authenticate:
 
-> **Fixed in 1.0.10:** earlier versions sent the refresh token under the wrong JSON key. The request still succeeded — but only on the strength of a session cookie that carries a fixed ~30-day expiry which token rotation does not extend. The result was a forced re-authentication roughly once a month regardless of how healthy the integration otherwise looked. The request now matches what the official Aurora+ mobile app sends. **Re-authenticate once after upgrading** to seed a fresh token chain.
+- When you log in, the integration keeps the refresh token from the Aurora+ sign-in page (Microsoft Azure B2C), as well as Aurora's own tokens. It is stored in Home Assistant like the others and never logged.
+- **Keeping the sign-in alive:** the sign-in lasts 24 hours, so the integration renews it about every 12 hours, on the hourly poll.
+- **New session weekly:** once a week, it uses the sign-in to start a new Aurora+ session, well before the old one runs out.
+- **When a session has ended anyway:** if Aurora rejects the session, the integration starts a new one straight away and carries on.
+
+You are only asked to re-authenticate if the sign-in itself is rejected, for example after you change your Aurora+ password, or if Home Assistant was off for longer than the sign-in lasts (about a day). To see when the session started and when the sign-in is next renewed, use **Settings → Devices & services → Aurora Energy → ⋮ → Download diagnostics**. The file holds times only, no tokens.
+
+> **Upgrading to 1.6.0:** installs set up before 1.6.0 have no saved sign-in, so they carry on as before until you log in again. To switch to automatic renewal now, go to **Settings → Devices & services → Aurora Energy → ⋮ → Reconfigure**, log in with the link, and paste the **redirect URL** (option A). Your sensors and statistics are kept. Otherwise it happens at your next re-authentication prompt. Pasting the `id_token` (option B) still works, but gives no saved sign-in, so the session can't renew itself.
+
+> **History:** 1.0.10 changed the refresh request to send the body refresh token instead of relying on the session cookie, expecting that to stop sessions ending monthly. It didn't: Aurora doesn't return a body refresh token, so refreshes still run on the cookie, and sessions still ended about monthly ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)).
 
 If your session fully expires (HA will show a notification), click through the re-authentication flow — the same login link approach as initial setup. Once re-authentication succeeds the new tokens are immediately saved and the integration reloads.
 
@@ -398,7 +420,7 @@ The login was rejected by Aurora+. Try again with a fresh login link (reload the
 
 ### Re-authentication is required roughly once a month
 
-Fixed in 1.0.10. Upgrade, then re-authenticate once to seed a fresh token chain. See [Re-authentication](#re-authentication) for the detail.
+Fixed in 1.6.0 ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)). Upgrade, then re-authenticate once, logging in with the link, so the integration can save your sign-in. After that it starts a new Aurora+ session itself before the old one runs out. See [Re-authentication](#re-authentication) for the detail. (1.0.10 also claimed to fix this, but didn't.)
 
 ### Asked to re-authenticate after an internet outage or Aurora maintenance
 

@@ -6,16 +6,30 @@ Uses aiohttp (already part of Home Assistant) — no external dependencies.
 from __future__ import annotations
 
 import asyncio
+import base64
+import datetime
+import email.utils
+import json
 import logging
 from typing import Any, Optional
 
 import aiohttp
 
 from .const import (
+    AURORA_RELOGIN_AFTER_S,
+    POLL_INTERVAL_S,
+    B2C_CLIENT_ID,
+    B2C_DEFAULT_REFRESH_LIFETIME_S,
+    B2C_SCOPE,
+    B2C_TOKEN_URL,
     BASE_URL,
     CONF_ACCESS_TOKEN,
+    CONF_B2C_REFRESH_EXPIRES,
+    CONF_B2C_REFRESH_TOKEN,
+    CONF_B2C_REFRESHED,
     CONF_REFRESH_COOKIE,
     CONF_REFRESH_TOKEN,
+    CONF_SESSION_STARTED,
     ENDPOINT_CUSTOMERS,
     ENDPOINT_LOGIN,
     ENDPOINT_PAYMENT_ACTIVE,
@@ -27,6 +41,60 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_HEADERS = {"Accept": "application/json", "User-Agent": "python/auroraplus"}
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _parse_utc(value: Any) -> Optional[datetime.datetime]:
+    """A stored UTC ISO string back to an aware datetime, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+
+
+def _iso(value: Optional[datetime.datetime]) -> Optional[str]:
+    return value.isoformat() if value is not None else None
+
+
+def _jwt_expiry(token: Any) -> Optional[datetime.datetime]:
+    """The ``exp`` claim of a JWT, without verifying it; None if not a JWT.
+
+    Only the expiry is read, for diagnostics. The token is never logged.
+    """
+    if not isinstance(token, str) or token.count(".") != 2:
+        return None
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp")
+        if isinstance(exp, (int, float)):
+            return datetime.datetime.fromtimestamp(exp, datetime.timezone.utc)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _cookie_expiry(morsel: Any) -> Optional[datetime.datetime]:
+    """When a response cookie expires, from Max-Age or Expires; None if unset."""
+    try:
+        max_age = morsel["max-age"]
+        if isinstance(max_age, (str, int)) and str(max_age).strip():
+            return _utcnow() + datetime.timedelta(seconds=int(max_age))
+        expires = morsel["expires"]
+        if isinstance(expires, str) and expires:
+            parsed = email.utils.parsedate_to_datetime(expires)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 class AuthenticationError(Exception):
@@ -73,12 +141,25 @@ class AuroraApiClient:
         self._access_token: Optional[str] = None
         self._refresh_token: Optional[str] = None
         self._refresh_cookie: Optional[str] = None
+        # Azure B2C sign-in, used to start a new Aurora session on its own (#35).
+        self._b2c_refresh_token: Optional[str] = None
+        self._b2c_refresh_expires: Optional[datetime.datetime] = None
+        self._b2c_refreshed: Optional[datetime.datetime] = None
+        self._session_started: Optional[datetime.datetime] = None
+        # Expiry times seen in responses, for diagnostics only (not persisted).
+        self._expiries: dict[str, Optional[str]] = {}
+        self._last_cookie_expiry: Optional[datetime.datetime] = None
+        self._last_renewal: Optional[dict[str, Any]] = None
 
         # Restore persisted tokens from config entry if available
         if entry is not None:
             self._access_token = entry.data.get(CONF_ACCESS_TOKEN)
             self._refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
             self._refresh_cookie = entry.data.get(CONF_REFRESH_COOKIE)
+            self._b2c_refresh_token = entry.data.get(CONF_B2C_REFRESH_TOKEN)
+            self._b2c_refresh_expires = _parse_utc(entry.data.get(CONF_B2C_REFRESH_EXPIRES))
+            self._b2c_refreshed = _parse_utc(entry.data.get(CONF_B2C_REFRESHED))
+            self._session_started = _parse_utc(entry.data.get(CONF_SESSION_STARTED))
 
         self._refresh_lock = asyncio.Lock()
         # Aurora returns hour-shifted /usage/day values when requests overlap
@@ -91,42 +172,223 @@ class AuroraApiClient:
     # Public auth methods
     # ------------------------------------------------------------------
 
+    def set_b2c_refresh_token(
+        self, refresh_token: Optional[str], expires_in: Any = None
+    ) -> None:
+        """Hold the B2C refresh token from a sign-in (None clears it).
+
+        ``expires_in`` is B2C's ``refresh_token_expires_in``, in seconds.
+        """
+        now = _utcnow()
+        self._b2c_refresh_token = refresh_token or None
+        self._b2c_refreshed = now if refresh_token else None
+        self._b2c_refresh_expires = None
+        if refresh_token:
+            try:
+                self._b2c_refresh_expires = now + datetime.timedelta(
+                    seconds=int(expires_in)
+                )
+            except (TypeError, ValueError):
+                pass
+
     async def async_login(self, id_token: str) -> None:
-        """Exchange an id_token for an access_token via /identity/LoginToken."""
+        """Exchange an id_token for an access_token via /identity/LoginToken.
+
+        For the config flow: any failure raises AuthenticationError.
+        """
+        try:
+            await self._login(id_token)
+        except TokenRefreshError as err:
+            _LOGGER.warning("Aurora login rejected — id_token likely expired")
+            raise AuthenticationError(str(err)) from err
+        except AuroraApiError as err:
+            raise AuthenticationError(f"Error during login: {err}") from err
+
+    async def _login(self, id_token: str) -> None:
+        """POST /identity/LoginToken and keep the session it starts.
+
+        Raises TokenRefreshError if Aurora rejects the id_token (401/403) and
+        AuroraApiError for anything else. Token state is only replaced, and
+        persisted, once a response carries an access token.
+        """
         url = BASE_URL + ENDPOINT_LOGIN
         try:
-            async with self._session.post(url, json={"token": id_token}, headers={"Accept": "application/json", "User-Agent": "python/auroraplus"}) as resp:
+            async with self._session.post(
+                url, json={"token": id_token}, headers=_HEADERS
+            ) as resp:
                 if resp.status in (401, 403):
-                    _LOGGER.warning(
-                        "Aurora login rejected (HTTP %s) — id_token likely expired",
-                        resp.status,
-                    )
-                    raise AuthenticationError(
+                    raise TokenRefreshError(
                         f"id_token rejected by Aurora API (HTTP {resp.status})"
                     )
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
                 refresh_cookie = self._extract_refresh_cookie(resp.cookies)
-
-        except AuthenticationError:
+        except TokenRefreshError:
             raise
-        except aiohttp.ClientError as err:
-            raise AuthenticationError(f"Network error during login: {err}") from err
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            detail = f": {err}" if str(err) else ""
+            raise AuroraApiError(f"Login failed ({type(err).__name__}){detail}") from err
 
         access_token, refresh_token = self._parse_token_response(data)
         if not access_token:
-            # Keep the current token state, as a failed refresh does.
-            raise AuthenticationError(
-                "Login succeeded but no access_token found in response"
-            )
+            raise AuroraApiError("Login succeeded but no access_token found in response")
 
         self._id_token = id_token
         self._access_token = access_token
         self._refresh_token = refresh_token
         self._refresh_cookie = refresh_cookie
+        self._session_started = _utcnow()
+        self._note_expiries()
 
         _LOGGER.debug("Aurora login successful, access_token obtained")
         await self._persist_tokens()
+
+    async def async_renew_session_if_due(self) -> None:
+        """Keep the saved B2C sign-in alive, and start a new Aurora session weekly.
+
+        Called before each poll. Nothing happens without a B2C refresh token
+        (installs that last signed in before 1.6.0, or with a pasted id_token).
+        A failure here never asks for re-authentication: the current Aurora
+        session carries on, and only a rejected Aurora refresh with no working
+        B2C sign-in does that.
+        """
+        if not self._b2c_refresh_token:
+            return
+        now = _utcnow()
+        relogin = (
+            self._session_started is None
+            or now - self._session_started
+            >= datetime.timedelta(seconds=AURORA_RELOGIN_AFTER_S)
+        )
+        # Polls are hourly: renew at the last poll before the due time, not
+        # the first one after it, so a renewal never runs up to an hour late.
+        if not relogin and now + datetime.timedelta(seconds=POLL_INTERVAL_S) < self.b2c_renewal_due():
+            return
+        async with self._request_lock:
+            async with self._refresh_lock:
+                try:
+                    await self._renew_session(relogin=relogin)
+                except TokenRefreshError:
+                    _LOGGER.warning(
+                        "Aurora+: the saved sign-in was rejected, so the session can "
+                        "no longer be renewed automatically. It keeps working until "
+                        "it expires, then Home Assistant asks you to re-authenticate"
+                    )
+                except AuroraApiError as err:
+                    _LOGGER.debug("Aurora+: session renewal failed, will retry: %s", err)
+
+    def b2c_renewal_due(self) -> datetime.datetime:
+        """When the B2C refresh token should next be redeemed: half its lifetime."""
+        issued = self._b2c_refreshed or _utcnow()
+        expires = self._b2c_refresh_expires or issued + datetime.timedelta(
+            seconds=B2C_DEFAULT_REFRESH_LIFETIME_S
+        )
+        return issued + (expires - issued) / 2
+
+    async def _renew_session(self, *, relogin: bool) -> None:
+        """Redeem the B2C refresh token; with ``relogin``, start a new Aurora session.
+
+        The caller holds ``_request_lock`` and ``_refresh_lock``. Raises
+        TokenRefreshError when B2C or Aurora rejects the sign-in (any 4xx from
+        B2C clears the B2C token) and AuroraApiError for anything else.
+        """
+        if not self._b2c_refresh_token:
+            raise TokenRefreshError("No saved sign-in to renew the session with")
+        try:
+            async with self._session.post(
+                B2C_TOKEN_URL,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": B2C_CLIENT_ID,
+                    "refresh_token": self._b2c_refresh_token,
+                    "scope": B2C_SCOPE,
+                },
+                headers={"Accept": "application/json"},
+            ) as resp:
+                if 400 <= resp.status < 500:
+                    error = ""
+                    try:
+                        body = await resp.json(content_type=None)
+                        if isinstance(body, dict):
+                            error = str(body.get("error") or "")
+                    except ValueError:
+                        pass
+                    self._record_renewal(False, f"B2C HTTP {resp.status} {error}".strip())
+                    self.set_b2c_refresh_token(None)
+                    await self._persist_tokens()
+                    raise TokenRefreshError(
+                        f"Saved sign-in rejected by Azure B2C (HTTP {resp.status} {error})"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+        except TokenRefreshError:
+            raise
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            self._record_renewal(False, type(err).__name__)
+            detail = f": {err}" if str(err) else ""
+            raise AuroraApiError(f"B2C renewal failed ({type(err).__name__}){detail}") from err
+
+        id_token = data.get("id_token") if isinstance(data, dict) else None
+        if not id_token:
+            self._record_renewal(False, "no id_token")
+            raise AuroraApiError("B2C renewal response had no id_token")
+        self.set_b2c_refresh_token(
+            data.get("refresh_token") or self._b2c_refresh_token,
+            data.get("refresh_token_expires_in"),
+        )
+        self._expiries["b2c_id_token"] = _iso(_jwt_expiry(id_token))
+        if relogin:
+            try:
+                await self._login(id_token)
+            except (TokenRefreshError, AuroraApiError) as err:
+                self._record_renewal(False, f"LoginToken: {type(err).__name__}")
+                await self._persist_tokens()
+                raise
+        else:
+            await self._persist_tokens()
+        self._record_renewal(True, "new Aurora session" if relogin else "sign-in kept alive")
+        _LOGGER.debug(
+            "Aurora+: renewed the saved sign-in%s; next renewal due %s",
+            " and started a new Aurora session" if relogin else "",
+            self.b2c_renewal_due().isoformat(),
+        )
+
+    def _record_renewal(self, ok: bool, detail: str) -> None:
+        self._last_renewal = {"at": _iso(_utcnow()), "ok": ok, "detail": detail}
+
+    def _note_expiries(self) -> None:
+        """Record when the current tokens expire, for diagnostics and debug logs."""
+        self._expiries["access_token"] = _iso(_jwt_expiry(self._access_token))
+        self._expiries["refresh_token"] = _iso(_jwt_expiry(self._refresh_token))
+        self._expiries["refresh_cookie"] = _iso(self._last_cookie_expiry)
+        _LOGGER.debug(
+            "Aurora+ token expiries: access token %s, refresh token %s, "
+            "refresh cookie %s, session started %s",
+            self._expiries["access_token"] or "unknown",
+            self._expiries["refresh_token"] or "unknown (not a JWT)",
+            self._expiries["refresh_cookie"] or "unknown",
+            _iso(self._session_started) or "unknown",
+        )
+
+    def auth_info(self) -> dict[str, Any]:
+        """Token state for diagnostics: times and flags only, never token values."""
+        return {
+            "session_started": _iso(self._session_started),
+            "aurora_relogin_due": _iso(
+                self._session_started
+                + datetime.timedelta(seconds=AURORA_RELOGIN_AFTER_S)
+            ) if self._session_started and self._b2c_refresh_token else None,
+            "has_refresh_token": bool(self._refresh_token),
+            "has_refresh_cookie": bool(self._refresh_cookie),
+            "has_saved_sign_in": bool(self._b2c_refresh_token),
+            "saved_sign_in_refreshed": _iso(self._b2c_refreshed),
+            "saved_sign_in_expires": _iso(self._b2c_refresh_expires),
+            "saved_sign_in_renewal_due": (
+                _iso(self.b2c_renewal_due()) if self._b2c_refresh_token else None
+            ),
+            "expiries_seen": dict(self._expiries),
+            "last_renewal": self._last_renewal,
+        }
 
     async def async_refresh_token(self) -> None:
         """Refresh the access token using the refresh token / cookie.
@@ -145,15 +407,14 @@ class AuroraApiClient:
 
             try:
                 # Body key must be "RefreshToken" (PascalCase) — this is what the
-                # Aurora+ Android app sends. A body of {"token": ...} binds to null
-                # server-side and silently falls back to the RefreshToken cookie,
-                # which carries a fixed ~30-day expiry that rotation does not extend.
-                # The cookie is still sent as a fallback.
+                # Aurora+ Android app sends. LoginToken and refresh responses seen
+                # on 9 Dec 2026 carried no body refresh token, so in practice the
+                # RefreshToken cookie does the work; it is always sent too.
                 async with self._session.post(
                     url,
                     json={"RefreshToken": self._refresh_token},
                     cookies=cookies,
-                    headers={"Accept": "application/json", "User-Agent": "python/auroraplus"},
+                    headers=_HEADERS,
                 ) as resp:
                     if resp.status in (401, 403):
                         raise TokenRefreshError(
@@ -165,7 +426,17 @@ class AuroraApiClient:
                     new_cookie = self._extract_refresh_cookie(resp.cookies)
 
             except TokenRefreshError:
-                raise
+                # The Aurora session has ended (#35: sessions end about monthly
+                # however often they are refreshed). Start a new one with the
+                # saved B2C sign-in before asking the user to log in again.
+                if not self._b2c_refresh_token:
+                    raise
+                _LOGGER.info(
+                    "Aurora+: the session has expired; starting a new one with the "
+                    "saved sign-in"
+                )
+                await self._renew_session(relogin=True)
+                return
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
                 # A network error, a timeout (aiohttp's ServerTimeoutError or a
                 # bare TimeoutError), a 5xx, or a body that is not JSON, e.g. a
@@ -186,6 +457,7 @@ class AuroraApiClient:
             self._refresh_token = refresh_token or self._refresh_token
             if new_cookie:
                 self._refresh_cookie = new_cookie
+            self._note_expiries()
 
             _LOGGER.debug("Aurora token refresh successful")
             await self._persist_tokens()
@@ -332,6 +604,9 @@ class AuroraApiClient:
             return
         if self._refresh_token or self._refresh_cookie:
             await self.async_refresh_token()
+        elif self._b2c_refresh_token:
+            async with self._refresh_lock:
+                await self._renew_session(relogin=True)
         elif self._id_token:
             await self.async_login(self._id_token)
         else:
@@ -367,10 +642,11 @@ class AuroraApiClient:
         return access_token or None, refresh_token
 
     def _extract_refresh_cookie(self, cookies: Any) -> Optional[str]:
-        """Extract the RefreshToken cookie value from a response."""
+        """Extract the RefreshToken cookie value from a response, noting its expiry."""
         for name in cookies:
             if name.lower() == "refreshtoken":
                 morsel = cookies[name]
+                self._last_cookie_expiry = _cookie_expiry(morsel)
                 return morsel.value if hasattr(morsel, "value") else str(morsel)
         return None
 
@@ -378,10 +654,17 @@ class AuroraApiClient:
         """Write updated tokens back to the config entry for persistence across restarts."""
         if self._entry is None or self._hass is None:
             return
-        new_data = {
-            **self._entry.data,
+        new_data = {**self._entry.data, **self.token_data()}
+        self._hass.config_entries.async_update_entry(self._entry, data=new_data)
+
+    def token_data(self) -> dict[str, Any]:
+        """Every token field the config entry stores, as saved there."""
+        return {
             CONF_ACCESS_TOKEN: self._access_token,
             CONF_REFRESH_TOKEN: self._refresh_token,
             CONF_REFRESH_COOKIE: self._refresh_cookie,
+            CONF_B2C_REFRESH_TOKEN: self._b2c_refresh_token,
+            CONF_B2C_REFRESH_EXPIRES: _iso(self._b2c_refresh_expires),
+            CONF_B2C_REFRESHED: _iso(self._b2c_refreshed),
+            CONF_SESSION_STARTED: _iso(self._session_started),
         }
-        self._hass.config_entries.async_update_entry(self._entry, data=new_data)

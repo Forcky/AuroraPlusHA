@@ -37,6 +37,22 @@ The `id_token` is a JWT (starts with `eyJ...`) and is **short-lived** (expires w
 
 > **Tip:** Tick **"Keep me logged in"** at login — this is required for the refresh token to remain valid long-term.
 
+#### Renewing the B2C sign-in (refresh token grant)
+
+Because the scope includes `offline_access`, the token response to the authorization-code exchange also carries a B2C `refresh_token` (and normally `refresh_token_expires_in`, in seconds). Redeeming it gives a new `id_token` and a rotated `refresh_token`, with no browser:
+
+```
+POST <Token URL>
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=refresh_token&client_id=2ff9da64-8629-4a92-a4b6-850a3f02053d&refresh_token=<b2c_refresh_token>&scope=openid profile offline_access
+```
+
+- Azure B2C gives refresh tokens issued to a browser (single-page) app a **24-hour** lifetime, and each redemption issues a new one. Redeem well inside it; the integration does so at half the lifetime B2C reports. Unconfirmed for this tenant until `refresh_token_expires_in` is seen (#35).
+- A 4xx (typically `400` with `"error": "invalid_grant"`) means the B2C refresh token is expired or revoked: a browser login is needed. A 5xx or network error says nothing about it.
+- This is the only way to start a new Aurora session without the user. Aurora sessions have ended about monthly however often they're refreshed (see *Token Refresh*), and only a fresh `id_token` starts a new one.
+- Seen live (#35, 8 Dec 2026): `refresh_token_expires_in` was 86400, i.e. 24 hours.
+
 ---
 
 ### Stage 2 — Token Exchange
@@ -107,11 +123,16 @@ RefreshToken=<refresh_cookie_value>
   Android app v4.0.4, which sends only this body with `Accept` + `Content-Type` headers —
   no `Authorization` header and no cookies at all.
 - **Do not send `{"token": ...}`.** It binds to null server-side, and the request then
-  succeeds only on the strength of the `RefreshToken` cookie. That cookie carries a fixed
-  absolute expiry (~30 days) which token rotation does not extend, so the session dies
-  about monthly no matter how often you refresh. This was the cause of the recurring
-  re-auth prompts.
-- A 401/403 response means the refresh token has expired — full re-authentication required
+  succeeds only on the strength of the `RefreshToken` cookie.
+- **What a live account shows (#35, 8–9 Dec 2026):**
+  - Neither `LoginToken` nor `refreshToken` returned a body `refreshToken`, so the body key
+    is sent as `null` and every refresh works off the `RefreshToken` cookie.
+  - With **Keep me logged in**, that cookie's expiry is 30 days ahead and moves forward
+    30 days on every refresh. So it is not a fixed expiry, as 1.0.10 assumed.
+  - Sessions still ended about monthly before 1.6.0, for a reason the responses don't show.
+  - The cure, whatever the cause, is a new `LoginToken` with an `id_token` from the B2C
+    refresh token grant (see *Stage 1*), which 1.6.0 does weekly.
+- A 401/403 response means the refresh token has expired: start a new session with a fresh `id_token` (from the B2C refresh token if one is held, otherwise a browser login)
 - Every other failure says nothing about the refresh token: a connection error, a timeout, a 5xx or other status, a body that isn't JSON (such as a maintenance page), or a 200 without an `accessToken`. Keep the stored tokens as they are and retry later. In particular, never overwrite them with `null` from such a response. From 1.0.17 the integration does this, so only a 401/403 starts Home Assistant's re-authentication flow. Before that, any of these failures did.
 - The response may include an updated `refreshToken` — always store the latest value
 - The `RefreshToken` cookie in the response may also be updated — store the latest value
