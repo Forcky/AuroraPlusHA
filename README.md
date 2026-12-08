@@ -340,9 +340,18 @@ To use one in the Energy Dashboard, go to **Settings → Dashboards → Energy**
 
 ## Re-authentication
 
-On first login the integration exchanges your credentials for a longer-lived token pair. The refresh token is rotated on every successful refresh, so under normal operation you will not need to re-authenticate.
+An Aurora+ session lasts about 30 days, however often it is refreshed. From 1.6.0 the integration starts a new one itself, so you shouldn't need to re-authenticate:
 
-> **Fixed in 1.0.10:** earlier versions sent the refresh token under the wrong JSON key. The request still succeeded — but only on the strength of a session cookie that carries a fixed ~30-day expiry which token rotation does not extend. The result was a forced re-authentication roughly once a month regardless of how healthy the integration otherwise looked. The request now matches what the official Aurora+ mobile app sends. **Re-authenticate once after upgrading** to seed a fresh token chain.
+- When you log in, the integration keeps the refresh token from the Aurora+ sign-in page (Microsoft Azure B2C), as well as Aurora's own tokens. It is stored in Home Assistant like the others and never logged.
+- **Keeping the sign-in alive:** the integration renews that sign-in every half of its lifetime (about every 12 hours), on the hourly poll.
+- **New session weekly:** once a week, it uses the sign-in to start a new Aurora+ session, well before the old one runs out.
+- **When a session has ended anyway:** if Aurora rejects the session, the integration starts a new one straight away and carries on.
+
+You are only asked to re-authenticate if the sign-in itself is rejected, for example after you change your Aurora+ password, or if Home Assistant was off for longer than the sign-in lasts (about a day). To see when the session started and when the sign-in is next renewed, use **Settings → Devices & services → Aurora Energy → ⋮ → Download diagnostics**. The file holds times only, no tokens.
+
+> **Upgrading to 1.6.0:** installs set up before 1.6.0 have no saved sign-in, so they carry on as before. The next time Home Assistant asks you to re-authenticate, log in with the link and paste the redirect URL as usual. That saves the sign-in, and from then on the session renews itself. Pasting a bare `id_token` instead of the redirect URL still works, but gives no saved sign-in.
+
+> **History:** 1.0.10 fixed the refresh request to use the body refresh token rather than the session cookie. It assumed that refreshing would keep extending the session, but sessions still ended after about 30 days ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)).
 
 If your session fully expires (HA will show a notification), click through the re-authentication flow — the same login link approach as initial setup. Once re-authentication succeeds the new tokens are immediately saved and the integration reloads.
 
@@ -398,7 +407,7 @@ The login was rejected by Aurora+. Try again with a fresh login link (reload the
 
 ### Re-authentication is required roughly once a month
 
-Fixed in 1.0.10. Upgrade, then re-authenticate once to seed a fresh token chain. See [Re-authentication](#re-authentication) for the detail.
+Fixed in 1.6.0 ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)). Upgrade, then re-authenticate once, logging in with the link, so the integration can save your sign-in. After that it starts a new Aurora+ session itself before the old one runs out. See [Re-authentication](#re-authentication) for the detail. (1.0.10 also claimed to fix this, but didn't.)
 
 ### Asked to re-authenticate after an internet outage or Aurora maintenance
 

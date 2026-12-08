@@ -628,6 +628,10 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._today_base_date = None
             self._store_loaded = True
 
+        # Keep the saved sign-in alive and start a new Aurora session weekly,
+        # so it never reaches its ~30-day limit (#35). Never raises.
+        await self.client.async_renew_session_if_due()
+
         try:
             customer_data = await self.client.async_get_customer_data()
             # Extract active premise for correct service agreement ID and NMI

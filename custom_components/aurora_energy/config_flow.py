@@ -17,27 +17,17 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import AuroraApiClient, AuthenticationError
 from .const import (
-    CONF_ACCESS_TOKEN,
+    B2C_AUTHORIZE_URL as _B2C_AUTHORIZE,
+    B2C_CLIENT_ID as _B2C_CLIENT_ID,
+    B2C_REDIRECT_URI as _B2C_REDIRECT,
+    B2C_SCOPE,
+    B2C_TOKEN_URL as _B2C_TOKEN,
     CONF_CUSTOMER_ID,
-    CONF_REFRESH_COOKIE,
-    CONF_REFRESH_TOKEN,
     CONF_SERVICE_AGREEMENT_ID,
     DOMAIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-# Azure B2C endpoints and client details for the Aurora+ portal
-_B2C_AUTHORIZE = (
-    "https://customers.auroraenergy.com.au/"
-    "auroracustomers1p.onmicrosoft.com/b2c_1a_sign_in/oauth2/v2.0/authorize"
-)
-_B2C_TOKEN = (
-    "https://customers.auroraenergy.com.au/"
-    "auroracustomers1p.onmicrosoft.com/b2c_1a_sign_in/oauth2/v2.0/token"
-)
-_B2C_CLIENT_ID = "2ff9da64-8629-4a92-a4b6-850a3f02053d"
-_B2C_REDIRECT = "https://my.auroraenergy.com.au/login/redirect"
 
 STEP_USER_SCHEMA = vol.Schema(
     {
@@ -60,7 +50,7 @@ def _build_auth_url(code_challenge: str) -> str:
         "client_id": _B2C_CLIENT_ID,
         "response_type": "code",
         "redirect_uri": _B2C_REDIRECT,
-        "scope": "openid profile offline_access",
+        "scope": B2C_SCOPE,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
         "nonce": secrets.token_urlsafe(16),
@@ -95,9 +85,12 @@ def _parse_auth_input(user_input: str) -> tuple[str, str]:
 
 async def _exchange_code_for_id_token(
     hass: HomeAssistant, code: str, code_verifier: str
-) -> str:
-    """Exchange a PKCE authorization code for an Azure B2C id_token.
+) -> tuple[str, str | None, Any]:
+    """Exchange a PKCE authorization code for Azure B2C tokens.
 
+    Returns (id_token, refresh_token, refresh_token_expires_in). The refresh
+    token (from the offline_access scope) lets the integration start a new
+    Aurora session later without the user (#35); it may be None.
     Raises AuthenticationError if the exchange fails.
     """
     session = async_get_clientsession(hass)
@@ -122,13 +115,26 @@ async def _exchange_code_for_id_token(
     id_token = json_resp.get("id_token")
     if not id_token:
         raise AuthenticationError("No id_token in Azure B2C response")
-    return id_token
+    refresh_token = json_resp.get("refresh_token")
+    if not refresh_token:
+        _LOGGER.warning(
+            "Aurora+: the sign-in returned no refresh token, so the session can't "
+            "be renewed automatically and will need re-authenticating when it expires"
+        )
+    return id_token, refresh_token, json_resp.get("refresh_token_expires_in")
 
 
 async def _validate_token(
-    hass: HomeAssistant, id_token: str
-) -> tuple[str, str, str | None, str | None, str | None]:
-    """Log in and return (service_agreement_id, customer_id, access_token, refresh_token, refresh_cookie)."""
+    hass: HomeAssistant,
+    id_token: str,
+    b2c_refresh_token: str | None = None,
+    b2c_refresh_expires_in: Any = None,
+) -> tuple[str, str, dict[str, Any]]:
+    """Log in and return (service_agreement_id, customer_id, token data for the entry).
+
+    The token data holds every token field, the B2C ones as None when the
+    user pasted a bare id_token, so a re-auth never keeps a stale B2C token.
+    """
     session = async_get_clientsession(hass)
     client = AuroraApiClient(
         session=session,
@@ -138,8 +144,21 @@ async def _validate_token(
         hass=hass,
         entry=None,
     )
+    client.set_b2c_refresh_token(b2c_refresh_token, b2c_refresh_expires_in)
     sa_id, customer_id = await client.async_validate_and_login(id_token)
-    return sa_id, customer_id, client._access_token, client._refresh_token, client._refresh_cookie
+    return sa_id, customer_id, client.token_data()
+
+
+async def _sign_in(
+    hass: HomeAssistant, kind: str, value: str, code_verifier: str
+) -> tuple[str, str, dict[str, Any]]:
+    """Turn what the user pasted into a validated Aurora login."""
+    if kind == "code":
+        id_token, b2c_refresh, b2c_expires_in = await _exchange_code_for_id_token(
+            hass, value, code_verifier
+        )
+        return await _validate_token(hass, id_token, b2c_refresh, b2c_expires_in)
+    return await _validate_token(hass, value)
 
 
 class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -165,14 +184,8 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_redirect_url"
             else:
                 try:
-                    if kind == "code":
-                        id_token = await _exchange_code_for_id_token(
-                            self.hass, value, self._pkce_verifier
-                        )
-                    else:
-                        id_token = value
-                    service_agreement_id, customer_id, access_token, refresh_token, refresh_cookie = (
-                        await _validate_token(self.hass, id_token)
+                    service_agreement_id, customer_id, token_data = await _sign_in(
+                        self.hass, kind, value, self._pkce_verifier
                     )
                 except AuthenticationError:
                     errors["base"] = "invalid_token"
@@ -187,9 +200,7 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         data={
                             CONF_SERVICE_AGREEMENT_ID: service_agreement_id,
                             CONF_CUSTOMER_ID: customer_id,
-                            CONF_ACCESS_TOKEN: access_token,
-                            CONF_REFRESH_TOKEN: refresh_token,
-                            CONF_REFRESH_COOKIE: refresh_cookie,
+                            **token_data,
                         },
                     )
 
@@ -231,14 +242,8 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_redirect_url"
             else:
                 try:
-                    if kind == "code":
-                        id_token = await _exchange_code_for_id_token(
-                            self.hass, value, self._pkce_verifier
-                        )
-                    else:
-                        id_token = value
-                    service_agreement_id, customer_id, access_token, refresh_token, refresh_cookie = (
-                        await _validate_token(self.hass, id_token)
+                    service_agreement_id, customer_id, token_data = await _sign_in(
+                        self.hass, kind, value, self._pkce_verifier
                     )
                 except AuthenticationError:
                     errors["base"] = "invalid_token"
@@ -286,9 +291,7 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             **self._reauth_entry.data,
                             CONF_SERVICE_AGREEMENT_ID: service_agreement_id,
                             CONF_CUSTOMER_ID: customer_id,
-                            CONF_ACCESS_TOKEN: access_token,
-                            CONF_REFRESH_TOKEN: refresh_token,
-                            CONF_REFRESH_COOKIE: refresh_cookie,
+                            **token_data,
                         },
                     )
                     await self.hass.config_entries.async_reload(
