@@ -349,7 +349,7 @@ An Aurora+ session lasts about 30 days, however often it is refreshed. From 1.6.
 
 You are only asked to re-authenticate if the sign-in itself is rejected, for example after you change your Aurora+ password, or if Home Assistant was off for longer than the sign-in lasts (about a day). To see when the session started and when the sign-in is next renewed, use **Settings → Devices & services → Aurora Energy → ⋮ → Download diagnostics**. The file holds times only, no tokens.
 
-> **Upgrading to 1.6.0:** installs set up before 1.6.0 have no saved sign-in, so they carry on as before. The next time Home Assistant asks you to re-authenticate, log in with the link and paste the redirect URL as usual. That saves the sign-in, and from then on the session renews itself. Pasting a bare `id_token` instead of the redirect URL still works, but gives no saved sign-in.
+> **Upgrading to 1.6.0:** installs set up before 1.6.0 have no saved sign-in, so they carry on as before until you log in again. To switch to automatic renewal now, go to **Settings → Devices & services → Aurora Energy → ⋮ → Reconfigure**, log in with the link, and paste the **redirect URL** (option A). Your sensors and statistics are kept. Otherwise it happens at your next re-authentication prompt. Pasting the `id_token` (option B) still works, but gives no saved sign-in, so the session can't renew itself.
 
 > **History:** 1.0.10 fixed the refresh request to use the body refresh token rather than the session cookie. It assumed that refreshing would keep extending the session, but sessions still ended after about 30 days ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)).
 

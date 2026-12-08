@@ -229,6 +229,19 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.FlowResult:
         """Show the reauth PKCE login link and validate the pasted redirect URL."""
+        return await self._async_login_again("reauth_confirm", "reauth_successful", user_input)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.FlowResult:
+        """Log in again on request (Reconfigure), e.g. to save the B2C sign-in (#35)."""
+        self._reauth_entry = self._get_reconfigure_entry()
+        return await self._async_login_again("reconfigure", "reconfigure_successful", user_input)
+
+    async def _async_login_again(
+        self, step_id: str, success_reason: str, user_input: dict[str, Any] | None
+    ) -> config_entries.FlowResult:
+        """Log in to the entry's own Aurora+ account again and save the new tokens."""
         if not hasattr(self, "_pkce_verifier"):
             self._pkce_verifier, code_challenge = _generate_pkce_pair()
             self._auth_url = _build_auth_url(code_challenge)
@@ -297,10 +310,10 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     await self.hass.config_entries.async_reload(
                         self._reauth_entry.entry_id
                     )
-                    return self.async_abort(reason="reauth_successful")
+                    return self.async_abort(reason=success_reason)
 
         return self.async_show_form(
-            step_id="reauth_confirm",
+            step_id=step_id,
             data_schema=STEP_USER_SCHEMA,
             description_placeholders={
                 "auth_url": self._auth_url,
