@@ -29,6 +29,11 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Request-blocking pattern for the login instructions: the Aurora+ site moves
+# on from the redirect before the user can copy the ?code= URL (#35 testing).
+# Passed as a placeholder because hassfest rejects URLs in translation strings.
+_REDIRECT_BLOCK = "my.auroraenergy.com.au/login/redirect*"
+
 STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required("redirect_url"): str,
@@ -212,6 +217,7 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # Kept out of strings.json as a literal: hassfest rejects
                 # URLs in translation strings.
                 "redirect_url": _B2C_REDIRECT,
+                "redirect_block": _REDIRECT_BLOCK,
             },
             errors=errors,
         )
@@ -320,6 +326,7 @@ class AuroraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # Kept out of strings.json as a literal: hassfest rejects
                 # URLs in translation strings.
                 "redirect_url": _B2C_REDIRECT,
+                "redirect_block": _REDIRECT_BLOCK,
             },
             errors=errors,
         )
