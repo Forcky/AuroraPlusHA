@@ -629,7 +629,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._store_loaded = True
 
         # Keep the saved sign-in alive and start a new Aurora session weekly,
-        # so it never reaches its ~30-day limit (#35). Never raises.
+        # so it never reaches its roughly monthly end (#35). Never raises.
         await self.client.async_renew_session_if_due()
 
         try:

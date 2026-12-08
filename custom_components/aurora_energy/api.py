@@ -17,6 +17,7 @@ import aiohttp
 
 from .const import (
     AURORA_RELOGIN_AFTER_S,
+    POLL_INTERVAL_S,
     B2C_CLIENT_ID,
     B2C_DEFAULT_REFRESH_LIFETIME_S,
     B2C_SCOPE,
@@ -259,7 +260,9 @@ class AuroraApiClient:
             or now - self._session_started
             >= datetime.timedelta(seconds=AURORA_RELOGIN_AFTER_S)
         )
-        if not relogin and now < self.b2c_renewal_due():
+        # Polls are hourly: renew at the last poll before the due time, not
+        # the first one after it, so a renewal never runs up to an hour late.
+        if not relogin and now + datetime.timedelta(seconds=POLL_INTERVAL_S) < self.b2c_renewal_due():
             return
         async with self._request_lock:
             async with self._refresh_lock:
@@ -404,10 +407,9 @@ class AuroraApiClient:
 
             try:
                 # Body key must be "RefreshToken" (PascalCase) — this is what the
-                # Aurora+ Android app sends. A body of {"token": ...} binds to null
-                # server-side and silently falls back to the RefreshToken cookie,
-                # which carries a fixed ~30-day expiry that rotation does not extend.
-                # The cookie is still sent as a fallback.
+                # Aurora+ Android app sends. LoginToken and refresh responses seen
+                # on 9 Dec 2026 carried no body refresh token, so in practice the
+                # RefreshToken cookie does the work; it is always sent too.
                 async with self._session.post(
                     url,
                     json={"RefreshToken": self._refresh_token},
@@ -424,8 +426,8 @@ class AuroraApiClient:
                     new_cookie = self._extract_refresh_cookie(resp.cookies)
 
             except TokenRefreshError:
-                # The Aurora session has ended (#35: it lasts about 30 days
-                # however often it is refreshed). Start a new one with the
+                # The Aurora session has ended (#35: sessions end about monthly
+                # however often they are refreshed). Start a new one with the
                 # saved B2C sign-in before asking the user to log in again.
                 if not self._b2c_refresh_token:
                     raise

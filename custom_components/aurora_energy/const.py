@@ -16,7 +16,7 @@ CONF_ACCESS_TOKEN = "access_token"
 CONF_REFRESH_TOKEN = "refresh_token"
 CONF_REFRESH_COOKIE = "refresh_cookie"
 # Azure B2C sign-in (1.6.0, #35). The B2C refresh token renews the Aurora+
-# session without the user, so it never reaches its ~30-day limit.
+# session without the user, so it never reaches its roughly monthly end.
 CONF_B2C_REFRESH_TOKEN = "b2c_refresh_token"
 CONF_B2C_REFRESH_EXPIRES = "b2c_refresh_expires"  # UTC ISO, when B2C says it expires
 CONF_B2C_REFRESHED = "b2c_refreshed"              # UTC ISO, when it was last issued
@@ -38,8 +38,10 @@ B2C_SCOPE = "openid profile offline_access"
 # refresh tokens issued to a browser (single-page) app 24 hours.
 B2C_DEFAULT_REFRESH_LIFETIME_S = 24 * 3600
 # Log in to Aurora again with a fresh id_token this often, well inside the
-# ~30-day limit on an Aurora+ session (#35).
+# roughly monthly end of an Aurora+ session (#35).
 AURORA_RELOGIN_AFTER_S = 7 * 24 * 3600
+# The coordinator polls once an hour; renewal is checked on each poll.
+POLL_INTERVAL_S = 3600
 
 # API
 BASE_URL = "https://api.auroraenergy.com.au/api"

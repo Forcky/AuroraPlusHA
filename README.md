@@ -353,10 +353,10 @@ To use one in the Energy Dashboard, go to **Settings → Dashboards → Energy**
 
 ## Re-authentication
 
-An Aurora+ session lasts about 30 days, however often it is refreshed. From 1.6.0 the integration starts a new one itself, so you shouldn't need to re-authenticate:
+Aurora+ sessions end about once a month, however often the integration refreshes them. From 1.6.0 the integration starts a new one itself, so you shouldn't need to re-authenticate:
 
 - When you log in, the integration keeps the refresh token from the Aurora+ sign-in page (Microsoft Azure B2C), as well as Aurora's own tokens. It is stored in Home Assistant like the others and never logged.
-- **Keeping the sign-in alive:** the integration renews that sign-in every half of its lifetime (about every 12 hours), on the hourly poll.
+- **Keeping the sign-in alive:** the sign-in lasts 24 hours, so the integration renews it about every 12 hours, on the hourly poll.
 - **New session weekly:** once a week, it uses the sign-in to start a new Aurora+ session, well before the old one runs out.
 - **When a session has ended anyway:** if Aurora rejects the session, the integration starts a new one straight away and carries on.
 
@@ -364,7 +364,7 @@ You are only asked to re-authenticate if the sign-in itself is rejected, for exa
 
 > **Upgrading to 1.6.0:** installs set up before 1.6.0 have no saved sign-in, so they carry on as before until you log in again. To switch to automatic renewal now, go to **Settings → Devices & services → Aurora Energy → ⋮ → Reconfigure**, log in with the link, and paste the **redirect URL** (option A). Your sensors and statistics are kept. Otherwise it happens at your next re-authentication prompt. Pasting the `id_token` (option B) still works, but gives no saved sign-in, so the session can't renew itself.
 
-> **History:** 1.0.10 fixed the refresh request to use the body refresh token rather than the session cookie. It assumed that refreshing would keep extending the session, but sessions still ended after about 30 days ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)).
+> **History:** 1.0.10 changed the refresh request to send the body refresh token instead of relying on the session cookie, expecting that to stop sessions ending monthly. It didn't: Aurora doesn't return a body refresh token, so refreshes still run on the cookie, and sessions still ended about monthly ([#35](https://github.com/Forcky/AuroraPlusHA/issues/35)).
 
 If your session fully expires (HA will show a notification), click through the re-authentication flow — the same login link approach as initial setup. Once re-authentication succeeds the new tokens are immediately saved and the integration reloads.
 
