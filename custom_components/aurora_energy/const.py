@@ -24,6 +24,8 @@ ENDPOINT_CUSTOMERS = "/customers/current"
 ENDPOINT_USAGE = "/usage/{timespan}"
 ENDPOINT_POWERHOUR_UPCOMING   = "/powerhour/upcoming-active"
 ENDPOINT_POWERHOUR_ALL        = "/powerhour/all"
+ENDPOINT_POWERHOUR_ACCEPT     = "/PowerHour/accept"
+ENDPOINT_POWERHOUR_CHANGE     = "/PowerHour/change"
 ENDPOINT_USAGE_BILLING_PERIOD = "/usage/billing-period"
 ENDPOINT_PAYMENT_ACTIVE       = "/payment/activepayment/{account_number}"
 
@@ -107,3 +109,10 @@ STAT_ID_T93OFFPEAK_DOLLARS = f"{DOMAIN}:t93offpeak_dollars"
 
 # Number of past days to backfill on first run (API supports up to index -9)
 BACKFILL_DAYS = 7
+
+# Action: book, or change, a Power Hour time slot
+SERVICE_BOOK_POWER_HOUR = "book_power_hour"
+# At most this many bookings in BOOKING_WINDOW_SECONDS, and BOOKING_MIN_GAP_SECONDS apart
+BOOKING_MAX_PER_WINDOW = 6
+BOOKING_WINDOW_SECONDS = 86400
+BOOKING_MIN_GAP_SECONDS = 60

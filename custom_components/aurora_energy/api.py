@@ -19,7 +19,9 @@ from .const import (
     ENDPOINT_CUSTOMERS,
     ENDPOINT_LOGIN,
     ENDPOINT_PAYMENT_ACTIVE,
+    ENDPOINT_POWERHOUR_ACCEPT,
     ENDPOINT_POWERHOUR_ALL,
+    ENDPOINT_POWERHOUR_CHANGE,
     ENDPOINT_POWERHOUR_UPCOMING,
     ENDPOINT_REFRESH,
     ENDPOINT_USAGE,
@@ -253,6 +255,36 @@ class AuroraApiClient:
             return result
         return result.get("value") or result.get("items") or []
 
+    async def async_book_powerhour(
+        self,
+        event_id: Any,
+        slot_id: Any,
+        account_id: Any,
+        previous_slot_id: Any = None,
+        previous_account_id: Any = None,
+    ) -> dict[str, Any]:
+        """Book a Power Hour time slot, or move an existing booking to it.
+
+        POST /PowerHour/accept books a slot (aurora+ "Lock in time slot").
+        With ``previous_slot_id`` set, POST /PowerHour/change moves the booked
+        slot instead (aurora+ "Change time slot"). Aurora+ allows a change until
+        5 minutes before the slot starts; there is no way to cancel a booking.
+        """
+        payload: dict[str, Any] = {
+            "PowerHourEventId": event_id,
+            "PowerHourTimeSlotId": slot_id,
+            "AccountId": account_id,
+        }
+        if previous_slot_id is not None:
+            endpoint = ENDPOINT_POWERHOUR_CHANGE
+            payload["PowerHourTimeSlotPreviousId"] = previous_slot_id
+            payload["AccountPreviousId"] = (
+                previous_account_id if previous_account_id is not None else account_id
+            )
+        else:
+            endpoint = ENDPOINT_POWERHOUR_ACCEPT
+        return await self._post_with_retry(BASE_URL + endpoint, payload)
+
     async def async_get_billing_period(
         self, service_agreement_id: str, customer_id: str
     ) -> dict[str, Any]:
@@ -318,6 +350,41 @@ class AuroraApiClient:
                     return await resp.json(content_type=None)
 
             raise RuntimeError("Unexpected state after retry loop")
+
+    async def _post_with_retry(
+        self, url: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """POST JSON with a single automatic token-refresh retry on 401.
+
+        Serialised through ``_request_lock`` like every GET.
+        """
+        async with self._request_lock:
+            await self._ensure_access_token()
+            for attempt in range(2):
+                async with self._session.post(
+                    url,
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {self._access_token}",
+                        "Accept": "application/json",
+                        "User-Agent": "python/auroraplus",
+                    },
+                ) as resp:
+                    if resp.status == 401:
+                        if attempt == 0:
+                            await self.async_refresh_token()
+                            continue
+                        raise AuthenticationError(
+                            f"Access token rejected by {url} after refresh (401)"
+                        )
+                    body = await resp.text()
+                    if resp.status >= 400:
+                        raise AuroraApiError(
+                            f"Aurora+ rejected {url} ({resp.status}): {body[:300]}"
+                        )
+                    return {"status": resp.status, "body": body[:500]}
+
+        raise RuntimeError("Unexpected state after retry loop")
 
     async def _ensure_access_token(self) -> None:
         """Get an access token before a request if none is held.

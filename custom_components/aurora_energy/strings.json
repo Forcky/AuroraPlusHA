@@ -33,5 +33,21 @@
       "reauth_successful": "Re-authentication was successful. Your Aurora+ data will resume updating.",
       "wrong_account": "The Aurora+ customer account you logged in with does not match the account this integration was set up with. Re-authenticate with the original account, or remove and re-add the integration to switch accounts."
     }
+  },
+  "services": {
+    "book_power_hour": {
+      "name": "Book Power Hour slot",
+      "description": "Books an offered Power Hour time slot, or moves your existing booking to it (the same as Lock in time slot / Change time slot in aurora+). A booking can be moved until 5 minutes before the slot starts; it cannot be cancelled.",
+      "fields": {
+        "slot_id": {
+          "name": "Slot ID",
+          "description": "The id of the slot, from the slots attribute of the Power Hour Status sensor."
+        },
+        "start": {
+          "name": "Slot start",
+          "description": "Start time of the slot, used when no slot ID is given."
+        }
+      }
+    }
   }
 }

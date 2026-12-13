@@ -185,6 +185,7 @@ def _summarise_powerhour_event(
             "expiry": s_expiry.isoformat() if s_expiry else None,
             "bookable": bool(bookable),
             "booked": False,
+            "id": offered.get("PowerHourTimeSlotId"),
         })
 
     summary: dict[str, Any] = {
@@ -582,6 +583,10 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._backfill_done = False
         self._nmi: Optional[str] = None
         self._last_powerhour_all_date: Optional[datetime.date] = None
+        # Raw /powerhour/upcoming-active events and the active premise from the
+        # last poll, for the book_power_hour action.
+        self.powerhour_events: list[dict[str, Any]] = []
+        self.active_premise: dict[str, Any] = {}
         self._powerhour_savings_cache: Optional[float] = None
         self._today_base_sums: dict[str, float] = {}
         self._today_base_date: Optional[datetime.date] = None
@@ -655,6 +660,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         powerhour_upcoming: list[dict] = []
         try:
             powerhour_upcoming = await self.client.async_get_powerhour_upcoming()
+            self.powerhour_events = powerhour_upcoming or []
             await self._queue_powerhour_offers(powerhour_upcoming)
             today = dt_util.now().date()
             if self._last_powerhour_all_date != today:
@@ -728,6 +734,7 @@ class AuroraCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             (p for p in premises if p.get("IsActive")),
             premises[0] if premises else {},
         )
+        self.active_premise = premise
         meters = premise.get("Meters") or []
         data: dict[str, Any] = {}
         data["nmi"] = meters[0].get("NMI") if meters else None

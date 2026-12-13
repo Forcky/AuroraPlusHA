@@ -482,6 +482,39 @@ Used to calculate total lifetime Power Hour savings by summing `abs(Customer.Cos
 
 ---
 
+### `POST /api/PowerHour/accept`
+
+Books a Power Hour timeslot (aurora+ **Lock in time slot**). Found in the my.auroraenergy.com.au web app; confirmed on a live account in December 2026.
+
+**JSON body:**
+
+```json
+{ "PowerHourEventId": 103, "PowerHourTimeSlotId": 973, "AccountId": "1234567" }
+```
+
+| Field | Source |
+|-------|--------|
+| `PowerHourEventId` | The event's `PowerHourEventId` from `/powerhour/upcoming-active` |
+| `PowerHourTimeSlotId` | `TimeslotAll[].PowerHourTimeSlotId` |
+| `AccountId` | The event's `Customer.AccountId` (the web app takes the premise's `parentAccountID`; on a single-premise account they are the same account) |
+
+Needs the same `Authorization: Bearer`, `Accept` and `User-Agent` headers as the GETs. A success returns 2xx; afterwards `TimeslotAccepted` on the event holds the booked slot.
+
+---
+
+### `POST /api/PowerHour/change`
+
+Moves an existing booking to another slot (aurora+ **Change time slot**). Same body as `/accept`, plus:
+
+| Field | Source |
+|-------|--------|
+| `PowerHourTimeSlotPreviousId` | `TimeslotAccepted.PowerHourTimeSlotId`, the slot booked now |
+| `AccountPreviousId` | The event's `Customer.AccountId` |
+
+The app allows a change until 5 minutes before the slot starts ("You can edit your time slot up to 5 minutes before it starts"). There is **no cancel or unbook endpoint**: the web app only ever calls `/accept` and `/change`.
+
+---
+
 ### `GET /api/usage/billing-period`
 
 Returns metered usage totals for the entire current billing cycle (typically a quarter).
@@ -663,6 +696,7 @@ Querying with `index=-1` returns the most recent available completed period. `in
 | `NoDataFlag: true` with records | `NoDataFlag` is often `true` even when 25 records are returned and hourly kWh data is present. Do not use this flag to skip processing — check for non-zero values in `KilowattHourUsage` directly instead. |
 | Power Hours datetimes are naive local | All datetime fields in `/powerhour/*` responses have no timezone suffix and represent `Australia/Hobart` local time. Must be localised before converting to UTC. |
 | Power Hours ordering | `/powerhour/upcoming-active` is ordered by announcement date, and multiple events are live concurrently. The first element is not the most relevant one — rank by accepted/active slot before falling back to open offers. |
+| Power Hour bookings can only be moved | There is no cancel or unbook endpoint. `/PowerHour/accept` books a slot; once booked, a different slot needs `/PowerHour/change` with the previous slot id (`TimeslotAccepted.PowerHourTimeSlotId`). Changes are allowed until 5 minutes before the slot starts. |
 | No event-level `ExpiryDateTime` | Events carry `OfferExpiryDateTime`; only timeslots carry `ExpiryDateTime`. Reading `ExpiryDateTime` off an event silently yields `None`. |
 | Power Hours `Cost` sign | `Customer.Cost` after a completed event may be negative (credit) or positive (savings amount) depending on API version — use `abs()` to get the savings value. |
 | `accessToken` includes prefix | The `accessToken` value in login/refresh responses is `"bearer <token>"` — strip the prefix before using as a Bearer token. |
