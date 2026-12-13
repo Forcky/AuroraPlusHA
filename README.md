@@ -190,7 +190,7 @@ data:
 response_variable: result
 ```
 
-The response holds `event_id`, `slot_id`, `start`, `end` and `result`: `booked`, `changed` (with `previous_slot_id`) or `already_booked`, which means that slot is already your booking and nothing was sent. The integration refreshes straight after, so `booked` in the `slots` attribute and the Power Hour sensors update within seconds.
+The response holds `event_id`, `slot_id`, `start` and `end` (as Aurora+ sends them, Hobart local time without an offset) and `result`: `booked`, `changed` (with `previous_slot_id`) or `already_booked`, which means that slot is already your booking and nothing was sent. The integration refreshes straight after, so `booked` in the `slots` attribute and the Power Hour sensors update within seconds.
 
 As a safety net against a looping automation, the action refuses more than 6 bookings in 24 hours, or two within 60 seconds. Because a booking can be moved, an automation can keep it on the best day as the forecast firms up, for example the cloudiest day if you run loads on the free power. Keep your own limit on how often it moves.
 
