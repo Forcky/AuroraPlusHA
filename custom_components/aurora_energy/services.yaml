@@ -1,0 +1,10 @@
+book_power_hour:
+  fields:
+    slot_id:
+      example: "974"
+      selector:
+        text:
+    start:
+      example: "2026-12-22T09:00:00+11:00"
+      selector:
+        datetime:

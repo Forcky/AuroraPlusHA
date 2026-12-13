@@ -9,6 +9,7 @@ A custom Home Assistant integration that pulls your Aurora Energy Tasmania billi
 - Solar feed-in (kWh exported and earnings)
 - Real-time T93 tariff period sensor (`peak` / `off_peak`), DST-correct
 - Power Hours demand-response program sensors (status, timeslot, savings)
+- [Book or move your Power Hour slot](#booking-a-power-hour-slot) from Home Assistant (`aurora_energy.book_power_hour`)
 - Billing period totals (cumulative kWh and cost for the current billing cycle)
 - Historical statistics for the Energy Dashboard (backfills up to 7 days on every HA restart to cover gaps; today's partial hourly data updated each poll), per tariff for every tariff on your account
 - Polling aligned to the clock hour — sensors update within seconds of Aurora+ events rather than up to 59 minutes late
@@ -124,7 +125,7 @@ The renamed sensor keeps its entity ID, `sensor.aurora_energy_amount_owed`, so a
 | `confirmed` | You've accepted a timeslot — free electricity starts at **Power Hour Start** and ends at **Power Hour End** |
 | `active` | Your Power Hours timeslot is currently running — electricity is free right now |
 
-> **Offered timeslots:** while an event is live, **Power Hour Status** carries a `slots` attribute — every timeslot Aurora+ offers for the event, sorted by start, each as `{start, end, expiry, bookable, booked}` (ISO datetimes in UTC; use `as_local(as_datetime(...))` in a template for Hobart time; `expiry` is when that slot stops being bookable, ~5 minutes before it starts). `booked` is true for the slot you have booked. Aurora+ lets you change your slot until 5 minutes before the new one starts, so after you book, the other slots stay `bookable` until their own `expiry`; the booked slot itself reads `bookable: false`, and once it starts every slot does. `bookable` is worked out on the hourly poll, so a slot can still read `true` for up to an hour after its `expiry`; compare `expiry` with `now()` if you need it exact. It is an empty list when there is no event. Use it to list or rank the actual slots, e.g. `{{ state_attr('sensor.aurora_energy_power_hour_status', 'slots') | selectattr('bookable') | list }}`.
+> **Offered timeslots:** while an event is live, **Power Hour Status** carries a `slots` attribute — every timeslot Aurora+ offers for the event, sorted by start, each as `{id, start, end, expiry, bookable, booked}` (`id` is the slot's Aurora+ id, for the [`book_power_hour`](#booking-a-power-hour-slot) action, from 1.6.0) (ISO datetimes in UTC; use `as_local(as_datetime(...))` in a template for Hobart time; `expiry` is when that slot stops being bookable, ~5 minutes before it starts). `booked` is true for the slot you have booked. Aurora+ lets you change your slot until 5 minutes before the new one starts, so after you book, the other slots stay `bookable` until their own `expiry`; the booked slot itself reads `bookable: false`, and once it starts every slot does. `bookable` is worked out on the hourly poll, so a slot can still read `true` for up to an hour after its `expiry`; compare `expiry` with `now()` if you need it exact. It is an empty list when there is no event. Use it to list or rank the actual slots, e.g. `{{ state_attr('sensor.aurora_energy_power_hour_status', 'slots') | selectattr('bookable') | list }}`.
 
 > **Every live event:** `slots` and the other Power Hour sensors describe only the most relevant event (see the note below). When Aurora runs several at once, for example a slot you've booked in one event while another event's offer is still open, **Power Hour Status** also carries an `events` attribute (from 1.5.0). It lists every live event, most relevant first, so `events[0]` is the one the sensors show. Each entry has `id`, `name`, `status` (`selection_pending`, `confirmed` or `active`), `start`, `end`, `selection_deadline`, `first_slot_start` and `slots`, with the same meanings as the sensors and the `slots` attribute. Events whose offer has closed and whose booked slot has finished are left out. To list the events you can still book in: `{{ state_attr('sensor.aurora_energy_power_hour_status', 'events') | selectattr('status', 'eq', 'selection_pending') | map(attribute='name') | list }}`.
 
@@ -174,6 +175,24 @@ actions:
 ```
 
 When you first install or update to 1.4.0, the events that already exist are recorded without firing anything. Only offers and savings that appear after that fire an event.
+
+### Booking a Power Hour slot
+
+From 1.6.0 you can book a Power Hour slot from Home Assistant with the **`aurora_energy.book_power_hour`** action. It does the same as **Lock in time slot** in aurora+, and when you have already booked a slot it moves the booking instead (**Change time slot**). Aurora+ lets you move a booking until 5 minutes before the slot starts. There is no way to cancel a booking, in the app or here.
+
+Pick the slot by its `id` from the `slots` attribute of **Power Hour Status**, or by its start time:
+
+```yaml
+action: aurora_energy.book_power_hour
+data:
+  slot_id: "974"
+  # or: start: "2026-12-22T09:00:00+11:00"
+response_variable: result
+```
+
+The response holds `event_id`, `slot_id`, `start`, `end` and `result`: `booked`, `changed` (with `previous_slot_id`) or `already_booked`, which means that slot is already your booking and nothing was sent. The integration refreshes straight after, so `booked` in the `slots` attribute and the Power Hour sensors update within seconds.
+
+As a safety net against a looping automation, the action refuses more than 6 bookings in 24 hours, or two within 60 seconds. Because a booking can be moved, an automation can keep it on the best day as the forecast firms up, for example the cloudiest day if you run loads on the free power. Keep your own limit on how often it moves.
 
 ### Disabled by default
 

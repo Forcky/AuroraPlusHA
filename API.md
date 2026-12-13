@@ -482,6 +482,39 @@ Used to calculate total lifetime Power Hour savings by summing `abs(Customer.Cos
 
 ---
 
+### `POST /api/PowerHour/accept`
+
+Books a Power Hour timeslot (aurora+ **Lock in time slot**). Found in the my.auroraenergy.com.au web app; confirmed on a live account in December 2026.
+
+**JSON body:**
+
+```json
+{ "PowerHourEventId": 103, "PowerHourTimeSlotId": 973, "AccountId": "1234567" }
+```
+
+| Field | Source |
+|-------|--------|
+| `PowerHourEventId` | The event's `PowerHourEventId` from `/powerhour/upcoming-active` |
+| `PowerHourTimeSlotId` | `TimeslotAll[].PowerHourTimeSlotId` |
+| `AccountId` | The event's `Customer.AccountId` (the web app takes the premise's `parentAccountID`; on a single-premise account they are the same account) |
+
+Needs the same `Authorization: Bearer`, `Accept` and `User-Agent` headers as the GETs. A success returns 2xx; afterwards `TimeslotAccepted` on the event holds the booked slot.
+
+---
+
+### `POST /api/PowerHour/change`
+
+Moves an existing booking to another slot (aurora+ **Change time slot**). Same body as `/accept`, plus:
+
+| Field | Source |
+|-------|--------|
+| `PowerHourTimeSlotPreviousId` | `TimeslotAccepted.PowerHourTimeSlotId`, the slot booked now |
+| `AccountPreviousId` | The event's `Customer.AccountId` |
+
+The app allows a change until 5 minutes before the slot starts ("You can edit your time slot up to 5 minutes before it starts"). There is **no cancel or unbook endpoint**: the web app only ever calls `/accept` and `/change`.
+
+---
+
 ### `GET /api/usage/billing-period`
 
 Returns metered usage totals for the entire current billing cycle (typically a quarter).
